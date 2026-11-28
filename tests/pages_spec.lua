@@ -174,3 +174,78 @@ describe("odt a first paragraph naming its page style, with a shape holding an e
     assert.equals(before, H.bytes(path))
   end)
 end)
+
+-- line numbers (journals ask for them on manuscripts under review): the document's, on the page's
+-- line at the top ("line-numbers = on", through the document; "page", from 1 on each page; "off")
+for _, ext in ipairs({ "docx", "odt" }) do
+  describe(ext .. " line numbers", function()
+    local path
+    before_each(function()
+      neo.config.page = true
+      path = H.copy("rich." .. ext)
+      H.open(path)
+    end)
+    after_each(function()
+      neo.config.page = false
+    end)
+    local function set(value) -- (on the page's line: added, or changed)
+      local h = require("neoffice.markup").header(H.lines())
+      local line = H.lines()[h.page.row]
+      line = line:find("line-numbers =", 1, true) and line:gsub("line%-numbers = %a+", "line-numbers = " .. value) or line:gsub("}$", ", line-numbers = " .. value .. "}")
+      api.nvim_buf_set_lines(0, h.page.row - 1, h.page.row, false, { line })
+    end
+    local function written()
+      if ext == "docx" then
+        return zip.read(path, "word/document.xml"):match("<w:lnNumType[^>]*/>")
+      end
+      local el = zip.read(path, "styles.xml"):match("<text:linenumbering%-configuration[^>]*>")
+      return el and el:find('text:number-lines="true"', 1, true) and el or nil
+    end
+
+    it("aren't shown when the document has none", function()
+      assert.is_nil(H.lines()[2]:find("line-numbers", 1, true))
+      assert.is_nil(written())
+    end)
+
+    it("are written, shown, numbered by LibreOffice, and taken away (off)", function()
+      set("on")
+      H.reopen()
+      assert.truthy(H.lines()[2]:find("line-numbers = on", 1, true), H.lines()[2])
+      local w = written()
+      assert.truthy(w and (w:find('w:restart="continuous"', 1, true) or w:find('text:restart-on-page="false"', 1, true)), w)
+      local before = H.bytes(path)
+      vim.bo.modified = true
+      H.save()
+      assert.equals(before, H.bytes(path)) -- (as they are: written again as they were)
+      if H.has_libreoffice then -- (numbered lines in the margin: "1 Introduction"...)
+        local dir = vim.fn.tempname()
+        vim.fn.mkdir(dir, "p")
+        vim.system({ "soffice", "-env:UserInstallation=file://" .. dir .. "/p", "--headless", "--convert-to", "pdf", "--outdir", dir, path }):wait()
+        local text = vim.system({ "pdftotext", "-layout", dir .. "/" .. vim.fn.fnamemodify(path, ":t:r") .. ".pdf", "-" }):wait().stdout or ""
+        assert.truthy(text:find("^%s*1%s+Introduction") and text:find("\n%s*2%s+This is"), text:sub(1, 400))
+      end
+      set("page")
+      H.reopen()
+      assert.truthy(H.lines()[2]:find("line-numbers = page", 1, true), H.lines()[2])
+      w = written()
+      assert.truthy(w and (w:find('w:restart="newPage"', 1, true) or w:find('text:restart-on-page="true"', 1, true)), w)
+      set("off")
+      H.reopen()
+      assert.is_nil(H.lines()[2]:find("line-numbers", 1, true))
+      assert.is_nil(written())
+      assert.is_true(require("neoffice.xml").check(zip.read(path, H.MAIN[ext])))
+    end)
+
+    it("aren't a section's: a section's line saying them is refused, nothing written", function()
+      local before = H.bytes(path)
+      local r = H.row(3)
+      api.nvim_buf_set_lines(0, r - 1, r - 1, false, { "\\newpage {line-numbers = on}", "" })
+      local said, notify = {}, vim.notify
+      vim.notify = function(m) said[#said + 1] = m end
+      H.save()
+      vim.notify = notify
+      assert.truthy(table.concat(said, "\n"):find("line numbers are the document's", 1, true), table.concat(said, "\n"))
+      assert.equals(before, H.bytes(path))
+    end)
+  end)
+end

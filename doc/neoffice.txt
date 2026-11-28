@@ -191,6 +191,10 @@ Attributes:
   `start`         where the section starts: a new page (`page`, the default),
                 an `odd` or `even` one, or on the same page (`continuous`:
                 Word only)
+  `line-numbers`  the lines numbered in the margin, as journals ask for a
+                manuscript under review: `on` (through the document), `page`
+                (from 1 on each page), `off`. The document's, on its line at
+                the top only (not a section's); shown when on.
 
 Edit the line at the top to change the document's settings (and those of the
 sections that don't say otherwise: what a line doesn't say goes on); edit a
@@ -204,6 +208,53 @@ section's it was cut from. In an .odt, a section is a page style
 some is copied for those. A page break followed by text in braces is written
 `\newpage \{...}`. The language server completes the attributes.
 `setup({ page = false })` doesn't show them.
+
+                                                          *neoffice-headers*
+Headers and footers ~
+The document's header and footer are at the top too, a line each, after the
+page's: >
+
+  ---
+  page: {size = A4, margins = 2.5cm}
+  header: Short *running* title
+  footer: <|> Page \page of \pages
+  styles:
+    ...
+  ---
+<
+Each is a line of text: its alignment mark first, if any (`<|>` centred,
+`->>` right, as a paragraph's), formatted as in the text: bold, italic,
+underline, strike, `==highlight==`, and a font, size or colour in a span
+(`[Draft]{color = red, size = 9pt}`); a tab as a tab (Word's and LibreOffice's
+Header and Footer styles have stops at the centre and the right). `\page` is
+the page's number, `\pages` the number of pages, formatted like any text
+(`**\page**`); `\\page` for the characters. Page numbers alone:
+`footer: <|> \page`. An image, as a logo, goes in the line as in the text,
+its width only (not floating, not cropped): >
+
+  header: <|> ![logo](figures/logo.png){width = 3cm} Short title
+<
+It is written into the document (shown after as the document's file) and
+not drawn in the buffer, over the text. A link, a footnote or an equation
+can't be in one (the save says so). A font, size or colour all of it has is the paragraph's, as an
+official template's footer all in its colour: not shown, kept on what you
+type. In the text, `\page` is these characters, not a number (the language
+server says so where it is).
+
+Shown when the document has one: the first section's (its default one in
+Word; its page style's in LibreOffice). Type the line to add one (to every
+section that has none); edit it to change it (with every section showing the
+same); write it with nothing after it (`header:`) to take it away. A line
+deleted changes nothing: the header is kept as it is, as everything a line
+at the top doesn't say. A first page's or even pages' own header is kept as
+it is, not shown.
+
+A header neoffice can't show as a line (an official one: a table with logos,
+several paragraphs, a text box) shows what it has, as
+`header: ⟦kept: a table, 2 images⟧`, and is kept byte for byte, whatever you
+do to that line but write text over it (which replaces it) or nothing (which
+takes it away). The language server completes the lines and `\page`,
+`\pages`, and says what is wrong with a line. Shown with the page's settings (`setup({ page = false })`: not).
 
                                                        *neoffice-para-format*
 The format of plain paragraphs (not headings, titles, quotes, list items,

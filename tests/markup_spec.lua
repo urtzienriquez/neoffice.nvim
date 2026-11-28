@@ -288,4 +288,18 @@ describe("formatting the styles and page at the top", function()
     vim.lsp.util.apply_text_edits(edits, vim.api.nvim_get_current_buf(), "utf-8")
     assert.same({ "---", "page: {size = A4, margins = 2cm}", "styles:", "  Normal: {font = Arial, size = 11pt}", "---" }, vim.list_slice(H.lines(), 1, 5))
   end)
+
+  it("keeps each style under the one it is based on, and the line numbers", function()
+    local H = dofile("tests/helpers.lua")
+    H.open(H.copy("rich.docx"))
+    local lines = { "---", "page: {size=A4,line-numbers=on}", "styles:", "  Normal: {font = Arial,size=11pt}", "    Body Text: {after=6pt}",
+      "      First Paragraph: {first=0cm}", "---", "" }
+    vim.api.nvim_buf_set_lines(0, 0, 0, false, lines)
+    local edits = require("neoffice.format").edits(vim.api.nvim_get_current_buf())
+    vim.lsp.util.apply_text_edits(edits, vim.api.nvim_get_current_buf(), "utf-8")
+    local got = vim.list_slice(H.lines(), 1, 7)
+    assert.equals("page: {size = A4, line-numbers = on}", got[2])
+    assert.truthy(got[5]:match("^    Body Text:%s+{after = 6pt}$"), got[5])
+    assert.truthy(got[6]:match("^      First Paragraph:%s+{first = 0cm}$"), got[6])
+  end)
 end)

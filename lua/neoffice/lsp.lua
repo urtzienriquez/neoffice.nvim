@@ -195,6 +195,15 @@ local function attribute_diagnostics(buf)
   if header and header.page and header.page.bad then -- (the page's settings, and each section's)
     add(header.page.row, 0, #lines[header.page.row], vim.lsp.protocol.DiagnosticSeverity.Error, header.page.bad)
   end
+  for _, which in ipairs({ "header", "footer" }) do -- (the header's and footer's: a line of text)
+    local hf, bad = header and header[which], nil
+    if hf and hf.text ~= "" and not markup.is_kept(hf.text) then
+      bad = select(2, markup.hf_parse(hf.text))
+    end
+    if bad then
+      add(hf.row, 0, #lines[hf.row], vim.lsp.protocol.DiagnosticSeverity.Error, "the " .. which .. ": " .. bad)
+    end
+  end
   for r, line in ipairs(lines) do
     local sec = line:find("^\\newpage%s*{") and markup.section_line(line)
     if sec and sec.bad then
@@ -207,6 +216,28 @@ local function attribute_diagnostics(buf)
       add(st.row, 0, #line, vim.lsp.protocol.DiagnosticSeverity.Error, st.bad)
     elseif doc and doc.fmt.style_id and not (doc.header and doc.header[st.name:lower()]) and not doc.fmt.style_id(doc.ctx, st.name) then
       add(st.row, 0, #line, vim.lsp.protocol.DiagnosticSeverity.Error, ("not a paragraph style of this document: %s"):format(st.name))
+    end
+  end
+  -- \page, \pages in the text: characters there, the page's number only in the header's or
+  -- footer's line at the top
+  for _, block in ipairs(doc and neo().blocks(buf) or {}) do
+    local text, at = block.text or "", 1
+    while true do
+      local c = text:find("\\", at, true)
+      if not c then
+        break
+      end
+      if text:sub(c + 1, c + 1) == "\\" then -- (an escaped backslash: "\\page" is the characters)
+        at = c + 2
+      else
+        local word = text:match("^pages?%f[%A]", c + 1)
+        if word then
+          local r, col = neo().position_in(buf, block, c)
+          add(r, col, col + 1 + #word, vim.lsp.protocol.DiagnosticSeverity.Information, -- (text may say it: told, not warned)
+            ("\\%s is the page's number only in the header's or footer's line at the top (footer: <|> \\page): here it is written as these characters"):format(word))
+        end
+        at = c + 1
+      end
     end
   end
   -- marks that close nothing: written as characters, or (^{, _{) formatting all that follows
@@ -362,6 +393,32 @@ local function completion(buf, pos)
     end
     return items
   end
+  -- the header's and footer's lines at the top: the page number, the number of pages
+  local in_top = header and pos.line >= 1 and pos.line + 1 < header.last
+  if in_top and (before:match("^header:") or before:match("^footer:")) then
+    local typed = before:match("\\(%a*)$")
+    if typed then
+      add("\\page", #before - #typed - 1, KIND.Function, "the page's number")
+      add("\\pages", #before - #typed - 1, KIND.Function, "the number of pages")
+    end
+    return items
+  end
+  -- the top's own lines (not indented): those it hasn't yet
+  if in_top and before:match("^%a*$") then
+    local have = {}
+    for _, which in ipairs({ "header", "footer" }) do
+      have[which] = header[which] ~= nil
+    end
+    have.page = header.page ~= nil
+    for _, it in ipairs({ { "page", "page: {", "the page's settings: size, margins, line numbers" },
+      { "header", "header: ", "the header: a line of text (\\page: the page's number)" },
+      { "footer", "footer: <|> \\page", "the footer: here the page's number, centred" } }) do
+      if not have[it[1]] then
+        add(it[1], 0, KIND.Property, it[3], it[2])
+      end
+    end
+    return items
+  end
   -- the page's settings ("page: {..." at the top) or a section's ("\\newpage {..."): its attributes,
   -- those not given yet, or a value
   local page_braces = header and pos.line + 1 < header.last and before:match("^page:%s*{([^}]*)$") or before:match("^\\newpage%s*{([^}]*)$")
@@ -377,6 +434,7 @@ local function completion(buf, pos)
       size = pages.VALUES.size, orientation = pages.VALUES.orientation, start = pages.VALUES.start,
       margins = { "2.5cm", "2cm", "2.54cm", "2.5cm 3cm" },
       ["margin-top"] = { "2.5cm", "2cm" }, ["margin-bottom"] = { "2.5cm", "2cm" }, ["margin-left"] = { "2.5cm", "3cm" }, ["margin-right"] = { "2.5cm", "3cm" },
+      ["line-numbers"] = pages.VALUES["line-numbers"],
     }
     if name and VALUES[name] then
       for _, v in ipairs(VALUES[name]) do
@@ -384,8 +442,9 @@ local function completion(buf, pos)
       end
     elseif not name then
       local typed = item:match("^%s*(.-)$")
-      for _, key in ipairs({ "size", "orientation", "margins", "margin-top", "margin-bottom", "margin-left", "margin-right", "start" }) do
-        if not used[key] and not (key == "start" and before:match("^page:")) then
+      for _, key in ipairs({ "size", "orientation", "margins", "margin-top", "margin-bottom", "margin-left", "margin-right", "start", "line-numbers" }) do
+        -- (where a section starts: a section's; line numbers: the document's, at the top)
+        if not used[key] and not (key == "start" and before:match("^page:")) and not (key == "line-numbers" and not before:match("^page:")) then
           for _, v in ipairs(VALUES[key]) do
             add(key .. " = " .. v, #before - #typed, KIND.Property, pages.DESCRIPTIONS[key])
           end

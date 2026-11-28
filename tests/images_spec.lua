@@ -242,6 +242,18 @@ describe("showing images", function()
     assert.equals(1, #marks) -- (one set of reserved lines, for both)
   end)
 
+  it("doesn't draw a header's or footer's image (a logo at the top: not over the text)", function()
+    H.open(H.copy("rich.docx"))
+    api.nvim_buf_set_lines(0, 0, -1, false, { "---", "header: ![logo](" .. DOT .. "){width = 2cm} Title", "footer: ![](" .. DOT .. ")", "---", "", "![](" .. DOT .. ")" })
+    calls = {}
+    images.refresh(api.nvim_get_current_buf())
+    vim.wait(500, function() return #calls > 0 end)
+    assert.equals(1, #calls) -- (the text's only)
+    local marks = api.nvim_buf_get_extmarks(0, api.nvim_get_namespaces().neoffice_images, 0, -1, {})
+    assert.equals(1, #marks)
+    assert.equals(5, marks[1][2]) -- (under the text's image)
+  end)
+
   it("shows nothing for a missing image, and stops when the buffer is hidden", function()
     H.open(H.copy("rich.docx"))
     api.nvim_buf_set_lines(0, 0, -1, false, { "![](missing.png)", "", "![](" .. DOT .. ")" })

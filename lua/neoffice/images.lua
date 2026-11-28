@@ -274,7 +274,12 @@ local function draw(buf)
   api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   local wanted = {}
   local markup = require("neoffice.markup")
-  for row, line in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local top = markup.header(lines) -- (the header's, footer's at the top: not shown, a logo over the text)
+  for row, line in ipairs(lines) do
+    if top and row <= top.last then
+      line = ""
+    end
     -- the line's images, side by side (as a figure of pictures next to each other), each as much of
     -- the width as it is of theirs in the document (else the same)
     local found, pos = {}, line:find("![", 1, true)

@@ -17,8 +17,11 @@ else in the file stays exactly as it was.
   Times New Roman, size = 11pt}`, and indented under it `Body Text: {after = 6pt}`): each says what it says
   itself; edit a line to change the style, and every paragraph of it, and the styles under it that
   say nothing of their own, follow, as in Word.
-- Page settings at its top (`page: {size = A4, margins = 2.5cm}`), and sections where a line
+- Page settings at its top (`page: {size = A4, margins = 2.5cm, line-numbers = on}`, line numbers
+  as journals ask for), and sections where a line
   says what changes (`\newpage {orientation = landscape}`): a landscape page for a wide figure.
+- The header and footer at its top too, a line each, with page numbers and logos:
+  `footer: <|> Page \page of \pages`, `header: ![logo](logo.png){width = 3cm} Short title`.
 - Paragraph formats on lines of their own, never in the text: `{align = justify, first = 0.5cm}+`
   sets what the paragraphs after it have of their own, against their style, until the next `+`
   line (as in LaTeX); without `+` (`{before = 12pt}`, `<|>` for centred) it is for the paragraph

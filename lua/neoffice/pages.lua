@@ -13,10 +13,11 @@ local M = {}
 -- (short side, long side: cm)
 M.SIZES = { { "A3", 29.7, 42 }, { "A4", 21, 29.7 }, { "A5", 14.8, 21 }, { "B5", 17.6, 25 }, { "Letter", 21.59, 27.94 }, { "Legal", 21.59, 35.56 } }
 M.SIDES = { "top", "bottom", "left", "right" }
-M.KEYS = { "size", "orientation", "margin-top", "margin-bottom", "margin-left", "margin-right", "start" }
+M.KEYS = { "size", "orientation", "margin-top", "margin-bottom", "margin-left", "margin-right", "start", "line-numbers" }
 M.VALUES = {
   orientation = { "portrait", "landscape" },
   start = { "page", "continuous", "odd", "even" },
+  ["line-numbers"] = { "on", "page", "off" },
   size = vim.tbl_map(function(s) return s[1] end, M.SIZES),
 }
 M.DESCRIPTIONS = {
@@ -28,8 +29,9 @@ M.DESCRIPTIONS = {
   ["margin-left"] = "the left margin",
   ["margin-right"] = "the right margin",
   start = "where the section starts: a new page (page), an odd or even page, or on the same one (continuous; Word only)",
+  ["line-numbers"] = "the lines numbered in the margin: on (through the document), page (from 1 on each page), off (the document's: not a section's)",
 }
-local NAMES = { "size", "orientation", "margins", "margin-top", "margin-bottom", "margin-left", "margin-right", "start" }
+local NAMES = { "size", "orientation", "margins", "margin-top", "margin-bottom", "margin-left", "margin-right", "start", "line-numbers" }
 
 -- A length as shown: cm, to a tenth of a millimetre ("2.54cm", "2cm").
 function M.length(cm)
@@ -126,6 +128,10 @@ function M.render(attrs, whole)
   local paired = v_ and h_ and attrs["margin-bottom"] == v_ and attrs["margin-right"] == h_
   for _, key in ipairs(M.KEYS) do
     local v = attrs[key]
+    -- (line numbers: the document's, at its top only, when on)
+    if key == "line-numbers" and (not whole or v == "off") then
+      v = nil
+    end
     if v and not (whole and (key == "start" or key == "orientation" and v == "portrait")) then
       if key:match("^margin%-") and paired then
         if key == "margin-top" then
@@ -143,7 +149,7 @@ end
 function M.delta(before, attrs)
   local out = {}
   for _, key in ipairs(M.KEYS) do
-    if attrs[key] ~= before[key] then
+    if attrs[key] ~= before[key] and key ~= "line-numbers" then -- (the document's: not a section's)
       out[key] = attrs[key]
     end
   end

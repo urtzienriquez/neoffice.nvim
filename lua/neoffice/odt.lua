@@ -2298,6 +2298,7 @@ function M.sections(ctx, paras)
         if #out == 0 then -- (the first: its page style, named or the default)
           m = m and all[m] and m or default_master(ctx)
           out[1] = { start = 1, el = m, props = layout_props(page_layout(ctx, all[m or ""])) }
+          ctx.first_master = m
         elseif m and all[m] then
           out[#out + 1] = { start = boxes or k, el = m, props = layout_props(page_layout(ctx, all[m])) }
           ctx.section_starts[el] = true
@@ -2309,8 +2310,427 @@ function M.sections(ctx, paras)
   if #out == 0 then
     local m = default_master(ctx)
     out[1] = { start = 1, el = m, props = layout_props(page_layout(ctx, all[m or ""])) }
+    ctx.first_master = m
   end
   return out
+end
+
+-- The document's line numbers (styles.xml: text:linenumbering-configuration): "on" (through the
+-- document), "page" (from 1 on each page), "off".
+local function numbering_config(ctx, make)
+  local styles = xml.find(ctx.styles_doc or {}, "office:styles")
+  local el = styles and xml.child(styles, "text:linenumbering-configuration")
+  if not el and make and styles then
+    el = xml.append(styles, xml.elem("text:linenumbering-configuration", {
+      { "text:number-lines", "false" }, { "text:offset", "0.5cm" }, { "style:num-format", "1" },
+      { "text:number-position", "left" }, { "text:increment", "1" },
+    }))
+  end
+  return el
+end
+function M.line_numbers(ctx)
+  local el = numbering_config(ctx)
+  if not el or xml.attr(el, "text:number-lines") ~= "true" then
+    return "off"
+  end
+  return xml.attr(el, "text:restart-on-page") == "true" and "page" or "on"
+end
+function M.set_line_numbers(ctx, mode)
+  local el = numbering_config(ctx, mode ~= "off")
+  if not el then
+    return
+  end
+  xml.set_attr(el, "text:number-lines", mode ~= "off" and "true" or "false")
+  if mode ~= "off" then
+    xml.set_attr(el, "text:restart-on-page", mode == "page" and "true" or "false")
+    xml.set_attr(el, "text:increment", "1") -- (every line: as journals ask)
+  end
+  ctx.dirty[STYLES] = true
+end
+
+-- Headers and footers (at the top: "header: ...", "footer: ..."; see markup.hf_parse): the first
+-- section's page style's (its master page's style:header, style:footer). Shown as a line when it is
+-- a paragraph of text, tabs and page numbers (bold... by automatic styles of styles.xml); else
+-- "⟦kept⟧", kept as it is unless its line changes. Every master page showing the same is changed.
+local HF_TAG = { header = "style:header", footer = "style:footer" }
+local function hf_style(ctx, name) -- (a paragraph or text style of styles.xml: { el, automatic })
+  for _, kind in ipairs({ "office:automatic-styles", "office:styles" }) do
+    local list = xml.find(ctx.styles_doc, kind)
+    for _, st in ipairs(list and list.children or {}) do
+      if st.tag == "style:style" and xml.attr(st, "style:name") == name then
+        return st, kind == "office:automatic-styles"
+      end
+    end
+  end
+end
+local function flags_of(ctx, name) -- (how a span looks: see markup.HF_LOOK; nil when it says more)
+  local st, auto = hf_style(ctx, name)
+  if not st or not auto then
+    return nil
+  end
+  local out, faces = {}, {}
+  for _, f in ipairs(xml.collect(ctx.styles_doc, { ["style:font-face"] = true })) do
+    faces[xml.attr(f, "style:name") or ""] = (xml.attr(f, "svg:font-family") or ""):gsub("^['\"](.*)['\"]$", "%1")
+  end
+  local IGNORED = { ["style:text-underline-width"] = true, ["style:text-underline-color"] = true, ["style:text-line-through-type"] = true,
+    ["style:font-size-asian"] = true, ["style:font-size-complex"] = true, ["style:font-name-asian"] = true, ["style:font-name-complex"] = true,
+    ["style:font-weight-asian"] = true, ["style:font-weight-complex"] = true, ["style:font-style-asian"] = true, ["style:font-style-complex"] = true }
+  for _, c in ipairs(st.children) do
+    if c.tag ~= "style:text-properties" then
+      return nil
+    end
+    for _, a in ipairs(c.attrs or {}) do
+      local key, v = a[1], a[2]
+      if key == "fo:font-weight" then
+        out.b = v == "bold" or nil
+      elseif key == "fo:font-style" then
+        out.i = v == "italic" or nil
+      elseif key == "style:text-underline-style" then
+        out.u = v ~= "none" or nil
+      elseif key == "style:text-line-through-style" then
+        out.s = v ~= "none" or nil
+      elseif key == "fo:background-color" then
+        out.h = v ~= "transparent" and (markup.color_of_rgb(v) or "yellow") or nil
+      elseif key == "fo:color" then
+        out.color = markup.text_color(v)
+      elseif key == "fo:font-size" and markup.cm(v) then
+        out.size = require("neoffice.paras").pt(markup.cm(v) * 72 / 2.54)
+      elseif key == "fo:font-family" then
+        out.font = v:gsub("^['\"](.*)['\"]$", "%1")
+      elseif key == "style:font-name" then
+        out.font = faces[v] or v
+      elseif not IGNORED[key] then
+        return nil
+      end
+    end
+  end
+  return out
+end
+local function hf_read(ctx, el)
+  local paras = vim.tbl_filter(function(c) return c.tag ~= nil end, el.children)
+  if #paras ~= 1 or paras[1].tag ~= "text:p" then
+    return nil
+  end
+  local p, pieces = paras[1], {}
+  local function add(text, f)
+    local last = pieces[#pieces]
+    if last and last.text and vim.iter(markup.HF_LOOK):all(function(k) return last[k] == f[k] end) then
+      last.text = last.text .. text
+    else
+      pieces[#pieces + 1] = vim.tbl_extend("force", { text = text }, f)
+    end
+  end
+  local function walk(node, f)
+    for _, c in ipairs(node.children) do
+      if c.text then
+        add(c.text, f)
+      elseif c.tag == "text:span" then
+        local g = flags_of(ctx, xml.attr(c, "text:style-name") or "")
+        if not g or not walk(c, g) then
+          return false
+        end
+      elseif c.tag == "text:tab" then
+        add("\t", f)
+      elseif c.tag == "text:s" then
+        add((" "):rep(tonumber(xml.attr(c, "text:c") or "1") or 1), f)
+      elseif c.tag == "text:page-number" or c.tag == "text:page-count" then
+        pieces[#pieces + 1] = vim.tbl_extend("force", { field = c.tag == "text:page-number" and "page" or "pages" }, f)
+      elseif c.tag == "draw:frame" then -- (an image in the line: as a character, in the package, not cropped)
+        local kids = element_children(c)
+        local image = kids[1] and kids[1].tag == "draw:image" and kids[1]
+        local href = image and xml.attr(image, "xlink:href")
+        for k = 2, #kids do
+          if kids[k].tag ~= "svg:desc" and kids[k].tag ~= "svg:title" then
+            image = nil
+          end
+        end
+        if not image or not href or href:match("^%a+:") or href:match("^%.%./") or xml.attr(c, "text:anchor-type") ~= "as-char"
+          or xml.attr(c, "fo:clip") then
+          return false
+        end
+        local alt = xml.child(c, "svg:desc") or xml.child(c, "svg:title")
+        local cm = markup.cm(xml.attr(c, "svg:width") or "")
+        pieces[#pieces + 1] = { image = { path = href, alt = alt and vim.trim(xml.text(alt):gsub("%s+", " ")) or "", width = cm and markup.width(cm) or nil }, node = c }
+      elseif c.tag ~= "text:soft-page-break" and c.tag ~= "text:bookmark-start" and c.tag ~= "text:bookmark-end" and c.tag ~= "text:bookmark" then
+        return false
+      end
+    end
+    return true
+  end
+  if not walk(p, {}) then
+    return nil
+  end
+  local st = hf_style(ctx, xml.attr(p, "text:style-name") or "")
+  local props = st and xml.child(st, "style:paragraph-properties")
+  local align = props and ALIGN[xml.attr(props, "fo:text-align") or ""]
+  return { spec = { align = align, pieces = pieces }, p = p }
+end
+local function hf_masters(ctx, which) -- (the first section's master page and its header; all showing the same)
+  local all = masters(ctx)
+  local first = ctx.first_master and all[ctx.first_master]
+  local el = first and xml.child(first, HF_TAG[which])
+  return first, el and xml.attr(el, "style:display") ~= "false" and el or nil
+end
+-- The document's header (which = "header") or footer: { text = its line's text } or nil.
+function M.header_footer(ctx, which)
+  local _, el = hf_masters(ctx, which)
+  if not el then
+    return nil
+  end
+  local read = hf_read(ctx, el)
+  if read then
+    return { text = markup.hf_render(read.spec) }
+  end
+  local function count(tags)
+    return #xml.collect(el, tags)
+  end
+  return { text = markup.kept_text({ tables = count({ ["table:table"] = true }), images = count({ ["draw:image"] = true }),
+    boxes = count({ ["draw:text-box"] = true }), paragraphs = count({ ["text:p"] = true, ["text:h"] = true }) }) }
+end
+local function hf_name(ctx, prefix)
+  local names, n = {}, 1
+  for _, st in ipairs(xml.collect(ctx.styles_doc, { ["style:style"] = true })) do
+    names[xml.attr(st, "style:name") or ""] = true
+  end
+  while names[prefix .. n] do
+    n = n + 1
+  end
+  return prefix .. n
+end
+local function hf_auto(ctx)
+  local root = xml.find(ctx.styles_doc, "office:document-styles")
+  local auto = xml.find(ctx.styles_doc, "office:automatic-styles")
+  if not auto then
+    local at = root and xml.child(root, "office:master-styles")
+    auto = xml.append(root, xml.elem("office:automatic-styles"), at and xml.index(at) or nil)
+  end
+  return auto
+end
+local function span_style(ctx, f, made) -- (an automatic text style of styles.xml for how it looks: one per look)
+  local parts = {}
+  for _, k in ipairs(markup.HF_LOOK) do
+    parts[#parts + 1] = tostring(f[k] or "")
+  end
+  local key = table.concat(parts, "|")
+  if made[key] then
+    return made[key]
+  end
+  local function same(g)
+    return vim.iter(markup.HF_LOOK):all(function(k) return (g[k] or false) == (f[k] or false) end)
+  end
+  for _, st in ipairs(hf_auto(ctx).children) do -- (one like it already: reused)
+    if st.tag == "style:style" and xml.attr(st, "style:family") == "text" then
+      local g = flags_of(ctx, xml.attr(st, "style:name") or "")
+      if g and same(g) then
+        made[key] = xml.attr(st, "style:name")
+        return made[key]
+      end
+    end
+  end
+  local attrs = {}
+  if f.b then
+    vim.list_extend(attrs, { { "fo:font-weight", "bold" }, { "style:font-weight-asian", "bold" }, { "style:font-weight-complex", "bold" } })
+  end
+  if f.i then
+    vim.list_extend(attrs, { { "fo:font-style", "italic" }, { "style:font-style-asian", "italic" }, { "style:font-style-complex", "italic" } })
+  end
+  if f.u then
+    vim.list_extend(attrs, { { "style:text-underline-style", "solid" }, { "style:text-underline-width", "auto" }, { "style:text-underline-color", "font-color" } })
+  end
+  if f.s then
+    attrs[#attrs + 1] = { "style:text-line-through-style", "solid" }
+  end
+  if f.h then
+    attrs[#attrs + 1] = { "fo:background-color", "#" .. (markup.COLORS[f.h] or f.h:gsub("^#", "")) }
+  end
+  if f.color then
+    attrs[#attrs + 1] = { "fo:color", "#" .. markup.color_hex(f.color):lower() }
+  end
+  if f.size then
+    vim.list_extend(attrs, { { "fo:font-size", f.size }, { "style:font-size-asian", f.size }, { "style:font-size-complex", f.size } })
+  end
+  if f.font then
+    attrs[#attrs + 1] = { "fo:font-family", f.font:find("[%s,]") and ("'" .. f.font .. "'") or f.font }
+  end
+  local name = hf_name(ctx, "NeoHT")
+  xml.append(hf_auto(ctx), xml.elem("style:style", { { "style:name", name }, { "style:family", "text" } }, { xml.elem("style:text-properties", attrs) }))
+  made[key] = name
+  return name
+end
+local function hf_para_style(ctx, which, old, align) -- (the paragraph's style, with this alignment)
+  local base = old or (hf_style(ctx, which == "header" and "Header" or "Footer") and (which == "header" and "Header" or "Footer"))
+  local st, auto = hf_style(ctx, base or "")
+  local props = st and xml.child(st, "style:paragraph-properties")
+  local have = props and ALIGN[xml.attr(props, "fo:text-align") or ""]
+  if have == align or not have and (not align or align == "left") then
+    return base
+  end
+  local copy
+  if st and auto then -- (its own, copied: what else it says kept)
+    copy = xml.copy(st)
+  else
+    copy = xml.elem("style:style", { { "style:name", "" }, { "style:family", "paragraph" } })
+    if base then
+      xml.set_attr(copy, "style:parent-style-name", base)
+    end
+  end
+  xml.set_attr(copy, "style:name", hf_name(ctx, "NeoHP"))
+  local pp = xml.child(copy, "style:paragraph-properties") or xml.append(copy, xml.elem("style:paragraph-properties"), 1)
+  xml.set_attr(pp, "fo:text-align", align and align ~= "left" and ALIGN_VALUE[align] or "start")
+  xml.append(hf_auto(ctx), copy)
+  return xml.attr(copy, "style:name")
+end
+local function hf_frame(ctx, img, old) -- (an image in the line: as it was, if it was, but its width and alt text)
+  local was = old[img.path]
+  local wanted = img.width and markup.cm(img.width, M.text_width(ctx))
+  local frame
+  if was then
+    frame = xml.copy(was.node)
+    local w, h = markup.cm(xml.attr(frame, "svg:width") or ""), markup.cm(xml.attr(frame, "svg:height") or "")
+    if wanted and img.width ~= was.image.width and w and h then
+      xml.set_attr(frame, "svg:width", ("%.3fcm"):format(wanted))
+      xml.set_attr(frame, "svg:height", ("%.3fcm"):format(wanted * h / w))
+    end
+  else
+    local ext, width, height = images.info(img.bytes)
+    local file = img.path
+    if not ctx.entries[file] then -- (a file from disk: into Pictures/)
+      local n = 1
+      repeat
+        file, n = ("Pictures/neoffice%d.%s"):format(n, ext), n + 1
+      until not ctx.entries[file]
+      ctx.entries[file], ctx.files[file] = true, img.bytes
+      ctx.manifest = ctx.manifest or xml.parse(assert(zip.read(ctx.path, MANIFEST), "no manifest"))
+      xml.append(xml.find(ctx.manifest, "manifest:manifest"), xml.elem("manifest:file-entry", { { "manifest:full-path", file }, { "manifest:media-type", "image/" .. ext } }))
+      ctx.dirty[MANIFEST] = true
+    end
+    local cm = wanted or math.min(width / 96, 6) * 2.54
+    frame = xml.elem("draw:frame", {
+      { "draw:name", vim.fs.basename(file) }, { "text:anchor-type", "as-char" },
+      { "svg:width", ("%.3fcm"):format(cm) }, { "svg:height", ("%.3fcm"):format(cm * height / width) },
+    }, { xml.elem("draw:image", { { "xlink:href", file }, { "xlink:type", "simple" }, { "xlink:show", "embed" }, { "xlink:actuate", "onLoad" } }) })
+  end
+  local desc = xml.child(frame, "svg:desc")
+  if img.alt ~= "" or desc then
+    desc = desc or xml.append(frame, xml.elem("svg:desc"))
+    desc.children = {}
+    xml.append(desc, { text = img.alt })
+  end
+  return frame
+end
+-- The header or footer as its line now says (spec: see markup.hf_parse; nil: none).
+function M.set_header_footer(ctx, which, spec)
+  local first, el = hf_masters(ctx, which)
+  if not first then
+    return
+  end
+  local all = masters(ctx)
+  local was = el and xml.serialize(el)
+  local targets = {} -- (the masters showing what the first shows: changed alike)
+  for _, m in pairs(all) do
+    local h = xml.child(m, HF_TAG[which])
+    local shows = h and xml.attr(h, "style:display") ~= "false" and h or nil
+    if m == first or (shows and was and xml.serialize(shows) == was) or (not shows and not was) then
+      targets[#targets + 1] = m
+    end
+  end
+  local made = {}
+  local content
+  if spec then
+    local read = el and hf_read(ctx, el)
+    local style = hf_para_style(ctx, which, read and xml.attr(read.p, "text:style-name"), spec.align)
+    local kids, old = {}, {}
+    for _, piece in ipairs(read and read.spec.pieces or {}) do -- (the images it had, by their file)
+      if piece.image then
+        old[piece.image.path] = piece
+      end
+    end
+    for _, piece in ipairs(spec.pieces) do
+      if piece.image then
+        kids[#kids + 1] = hf_frame(ctx, piece.image, old)
+        goto next
+      end
+      local looks = vim.iter(markup.HF_LOOK):any(function(k) return piece[k] ~= nil end)
+      if piece.field then
+        local el = xml.elem(piece.field == "page" and "text:page-number" or "text:page-count", piece.field == "page" and { { "text:select-page", "current" } } or {}, { { text = "1" } })
+        kids[#kids + 1] = looks and xml.elem("text:span", { { "text:style-name", span_style(ctx, piece, made) } }, { el }) or el
+      else
+        local holder = { children = {} }
+        local first_seg = true
+        for seg in (piece.text .. "\t"):gmatch("([^\t]*)\t") do
+          if not first_seg then
+            holder.children[#holder.children + 1] = xml.elem("text:tab")
+          end
+          if seg ~= "" then
+            holder.children[#holder.children + 1] = { text = seg }
+          end
+          first_seg = false
+        end
+        if looks then
+          kids[#kids + 1] = xml.elem("text:span", { { "text:style-name", span_style(ctx, piece, made) } }, holder.children)
+        else
+          vim.list_extend(kids, holder.children)
+        end
+      end
+      ::next::
+    end
+    -- (the bookmarks around it, as LibreOffice's page number's: kept around it)
+    local old = read and read.p.children or {}
+    local k = 1
+    while old[k] and old[k].tag == "text:bookmark-start" do
+      table.insert(kids, k, xml.copy(old[k]))
+      k = k + 1
+    end
+    local tail = {}
+    for j = #old, k, -1 do
+      if old[j].tag ~= "text:bookmark-end" then
+        break
+      end
+      table.insert(tail, 1, xml.copy(old[j]))
+    end
+    vim.list_extend(kids, tail)
+    content = xml.elem("text:p", style and { { "text:style-name", style } } or {}, kids)
+  end
+  local ORDER = { "style:header", "style:header-left", "style:header-first", "style:footer", "style:footer-left", "style:footer-first" }
+  local rank = {}
+  for k, t in ipairs(ORDER) do
+    rank[t] = k
+  end
+  for _, m in ipairs(targets) do
+    local h = xml.child(m, HF_TAG[which])
+    if not spec then
+      if h then
+        xml.remove(h)
+      end
+    else
+      if not h then
+        local at
+        for k, c in ipairs(m.children) do
+          if not at and c.tag and (rank[c.tag] or 99) > rank[HF_TAG[which]] then
+            at = k
+          end
+        end
+        h = xml.append(m, xml.elem(HF_TAG[which]), at)
+      end
+      xml.set_attr(h, "style:display", nil)
+      h.children = {}
+      xml.append(h, xml.copy(content))
+      local layout = page_layout(ctx, m) -- (its page layout says the header has room: else LibreOffice shows none)
+      local tag = which == "header" and "style:header-style" or "style:footer-style"
+      if layout then
+        local hs = xml.child(layout, tag)
+        if not hs then
+          local at = which == "header" and (xml.child(layout, "style:footer-style") and xml.index(xml.child(layout, "style:footer-style"))) or nil
+          hs = xml.append(layout, xml.elem(tag), at)
+        end
+        if not xml.child(hs, "style:header-footer-properties") then
+          xml.append(hs, xml.elem("style:header-footer-properties", { { "fo:min-height", "0cm" },
+            { which == "header" and "fo:margin-bottom" or "fo:margin-top", "0.5cm" } }))
+        end
+      end
+    end
+  end
+  ctx.dirty[STYLES] = true
 end
 
 -- An element's style, naming this master page (nil: none; "" over a named style that names one).

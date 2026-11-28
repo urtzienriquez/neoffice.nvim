@@ -28,6 +28,7 @@ local REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships
 local REL_EX = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
 local MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml."
 local MAX_WIDTH = 5486400 -- new images are at most 6 inches wide (in EMU)
+local DRAWING = [[<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="%d" cy="%d"/><wp:docPr id="%d" name="Picture %d" descr=""/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="%s"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=""/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>]]
 
 -- Elements shown as a "￼" placeholder (others without text stay invisible but are kept).
 local VISIBLE = {
@@ -2845,6 +2846,414 @@ local function set_section(el, ch)
   end
 end
 
+-- The document's line numbers (Word's, each section's w:lnNumType; the first section's shown):
+-- "on" (through the document), "page" (from 1 on each page), "off".
+function M.line_numbers(ctx)
+  local body = xml.find(ctx.root, "w:body")
+  local first = body and xml.collect(body, { ["w:sectPr"] = true })[1]
+  local ln = first and xml.child(first, "w:lnNumType")
+  if not ln or (tonumber(xml.attr(ln, "w:countBy") or "1") or 1) < 1 then
+    return "off"
+  end
+  return (xml.attr(ln, "w:restart") == "continuous" or xml.attr(ln, "w:restart") == "newSection") and "on" or "page"
+end
+function M.set_line_numbers(ctx, mode)
+  local body = xml.find(ctx.root, "w:body")
+  for _, el in ipairs(body and xml.collect(body, { ["w:sectPr"] = true }) or {}) do
+    if mode == "off" then
+      local ln = xml.child(el, "w:lnNumType")
+      if ln then
+        xml.remove(ln)
+      end
+    else
+      local ln = section_child(el, "w:lnNumType")
+      xml.set_attr(ln, "w:countBy", "1")
+      xml.set_attr(ln, "w:restart", mode == "page" and "newPage" or "continuous")
+    end
+  end
+  ctx.dirty[M.MAIN] = true
+end
+
+-- Headers and footers (at the top: "header: ...", "footer: ..."; see markup.hf_parse): the first
+-- section's default one. Shown as a line when it is a paragraph of text, tabs and page numbers in one
+-- formatting (written again so, nothing lost); else "⟦kept⟧", kept as it is unless its line changes.
+local HF = {
+  header = { tag = "w:hdr", ref = "w:headerReference", rel = REL .. "header", mime = MIME .. "header+xml" },
+  footer = { tag = "w:ftr", ref = "w:footerReference", rel = REL .. "footer", mime = MIME .. "footer+xml" },
+}
+local function sect_prs(ctx)
+  local body = xml.find(ctx.root, "w:body")
+  return body and xml.collect(body, { ["w:sectPr"] = true }) or {}
+end
+local function default_ref(el, which)
+  for _, r in ipairs(el.children) do
+    if r.tag == HF[which].ref and (xml.attr(r, "w:type") or "default") == "default" then
+      return r
+    end
+  end
+end
+local function hf_part(ctx, which) -- (the part the first section's default one is: its name, its relationship's id)
+  local first = sect_prs(ctx)[1]
+  local ref = first and default_ref(first, which)
+  local id = ref and xml.attr(ref, "r:id")
+  local rel = id and has(ctx.rels, "Relationship", "Id", id)
+  local target = rel and xml.attr(rel, "Target")
+  if not target then
+    return nil
+  end
+  return "word/" .. target:gsub("^/word/", ""):gsub("^/", ""), id
+end
+local function field_kind(instr)
+  local word = vim.trim(instr or ""):match("^(%u+)")
+  return word == "PAGE" and "page" or word == "NUMPAGES" and "pages" or nil
+end
+-- (how a run of it looks, the rest of its properties the same in every run: see markup.HF_LOOK)
+local LOOK_TAGS = { ["w:b"] = true, ["w:bCs"] = true, ["w:i"] = true, ["w:iCs"] = true, ["w:u"] = true, ["w:strike"] = true,
+  ["w:highlight"] = true, ["w:rFonts"] = true, ["w:sz"] = true, ["w:szCs"] = true, ["w:color"] = true }
+local function hf_rels(ctx, name, make) -- (a header part's own relationships: its images')
+  local rels = "word/_rels/" .. vim.fs.basename(name) .. ".rels"
+  local doc = part(ctx, rels, make and '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>' or nil)
+  return doc, rels
+end
+local function hf_image_of(ctx, name, drawing) -- (an image in the line: inline, in the package; else nil)
+  local inline = xml.child(drawing, "wp:inline")
+  local blip = inline and xml.find(inline, "a:blip")
+  local id = blip and xml.attr(blip, "r:embed")
+  local rels = id and hf_rels(ctx, name)
+  local rel = rels and has(rels, "Relationship", "Id", id)
+  local target = rel and xml.attr(rel, "TargetMode") ~= "External" and xml.attr(rel, "Target")
+  if not target or xml.find(inline, "a:srcRect") then
+    return nil
+  end
+  local path = target:match("^/") and target:sub(2) or vim.fs.normalize("word/" .. target)
+  local cx = tonumber(xml.attr(xml.find(inline, "wp:extent") or {}, "cx") or "")
+  local doc_pr = xml.find(inline, "wp:docPr")
+  return { path = path, alt = doc_pr and vim.trim((xml.attr(doc_pr, "descr") or ""):gsub("%s+", " ")) or "", width = cx and markup.width(cx / 360000) or nil }
+end
+local function hf_read(ctx, root, name)
+  local paras = {}
+  for _, c in ipairs(root.children) do
+    if c.tag == "w:p" then
+      paras[#paras + 1] = c
+    elseif c.tag and c.tag ~= "w:bookmarkStart" and c.tag ~= "w:bookmarkEnd" and c.tag ~= "w:proofErr" then
+      return nil
+    end
+  end
+  if #paras ~= 1 then
+    return nil
+  end
+  local p = paras[1]
+  local jc = xml.child(xml.child(p, "w:pPr") or {}, "w:jc")
+  local pieces, key, first_rpr = {}, nil, nil
+  local function look_of(run) -- (nil: its other properties aren't the first's, or it is raised or lowered)
+    local rpr = xml.child(run, "w:rPr")
+    local rest = rpr and xml.copy(rpr) or xml.elem("w:rPr")
+    for k = #rest.children, 1, -1 do
+      if rest.children[k].tag and LOOK_TAGS[rest.children[k].tag] then
+        table.remove(rest.children, k)
+      end
+    end
+    local k = xml.serialize(rest)
+    if key == nil then
+      key, first_rpr = k, rpr or xml.elem("w:rPr")
+    end
+    local f = flags(rpr)
+    if key ~= k or f.sup or f.sub then
+      return nil
+    end
+    local font = rpr_font(ctx, rpr)
+    return { b = f.b or nil, i = f.i or nil, u = f.u or nil, s = f.s or nil, h = f.h or nil, font = font.font, size = font.size, color = font.color }
+  end
+  local function add(text, look)
+    local last = pieces[#pieces]
+    if last and last.text and vim.iter(markup.HF_LOOK):all(function(k) return last[k] == look[k] end) then
+      last.text = last.text .. text
+    else
+      pieces[#pieces + 1] = vim.tbl_extend("force", { text = text }, look)
+    end
+  end
+  local state, instr, field_look = nil, "", nil
+  for _, c in ipairs(p.children) do
+    if c.tag == "w:fldSimple" then
+      local field = not state and field_kind(xml.attr(c, "w:instr"))
+      local runs = vim.tbl_filter(function(r) return r.tag == "w:r" end, c.children)
+      local look = field and look_of(runs[1] or xml.elem("w:r"))
+      if not look then
+        return nil
+      end
+      pieces[#pieces + 1] = vim.tbl_extend("force", { field = field }, look)
+    elseif c.tag == "w:r" then
+      local look -- (read once, when it has something: a field's beginning, or text)
+      for _, e in ipairs(c.children) do
+        local kind = e.tag == "w:fldChar" and xml.attr(e, "w:fldCharType")
+        if not e.tag or e.tag == "w:rPr" then
+        elseif kind == "begin" then
+          if state then
+            return nil
+          end
+          field_look = look_of(c)
+          if not field_look then
+            return nil
+          end
+          state, instr = "instr", ""
+        elseif kind == "separate" then
+          state = "result"
+        elseif kind == "end" then
+          local field = field_kind(instr)
+          if not field then
+            return nil
+          end
+          pieces[#pieces + 1], state = vim.tbl_extend("force", { field = field }, field_look), nil
+        elseif e.tag == "w:instrText" then
+          instr = instr .. xml.text(e)
+        elseif state == "result" then -- (the number it shows: the field's)
+        elseif not state and e.tag == "w:drawing" then
+          local image = hf_image_of(ctx, name, e)
+          if not image then
+            return nil
+          end
+          pieces[#pieces + 1] = { image = image, node = c }
+        elseif state or not (e.tag == "w:t" or e.tag == "w:tab") then
+          return nil
+        else
+          look = look or look_of(c)
+          if not look then
+            return nil
+          end
+          add(e.tag == "w:t" and xml.text(e) or "\t", look)
+        end
+      end
+    elseif c.tag and c.tag ~= "w:pPr" and c.tag ~= "w:proofErr" and c.tag ~= "w:bookmarkStart" and c.tag ~= "w:bookmarkEnd" then
+      return nil
+    end
+  end
+  if state then
+    return nil
+  end
+  -- (a font, size or colour all of it has: the paragraph's, as its style's, not shown; kept)
+  local common = {}
+  for _, k in ipairs({ "font", "size", "color" }) do
+    local texts = vim.tbl_filter(function(piece) return not piece.image end, pieces)
+    local v = texts[1] and texts[1][k]
+    for _, piece in ipairs(texts) do
+      if piece[k] ~= v then
+        v = nil
+      end
+    end
+    common[k] = v
+    for _, piece in ipairs(v and pieces or {}) do
+      piece[k] = nil
+    end
+  end
+  local base = first_rpr and xml.copy(first_rpr) or xml.elem("w:rPr")
+  for k = #base.children, 1, -1 do
+    local tag = base.children[k].tag
+    local which = (tag == "w:rFonts" and "font") or ((tag == "w:sz" or tag == "w:szCs") and "size") or (tag == "w:color" and "color")
+    if tag and LOOK_TAGS[tag] and not (which and common[which]) then
+      table.remove(base.children, k)
+    end
+  end
+  return { spec = { align = jc and JC[xml.attr(jc, "w:val") or ""] or nil, pieces = pieces }, p = p, rpr = base }
+end
+-- The document's header (which = "header") or footer: { text = its line's text } or nil.
+function M.header_footer(ctx, which)
+  local name = hf_part(ctx, which)
+  local root = name and xml.find(part(ctx, name) or {}, HF[which].tag)
+  if not root then
+    return nil
+  end
+  local read = hf_read(ctx, root, name)
+  if read then
+    return { text = markup.hf_render(read.spec) }
+  end
+  local function count(tags)
+    return #xml.collect(root, tags)
+  end
+  return { text = markup.kept_text({ tables = count({ ["w:tbl"] = true }), images = count({ ["pic:pic"] = true, ["v:imagedata"] = true }),
+    boxes = count({ ["w:txbxContent"] = true }), paragraphs = count({ ["w:p"] = true }) }) }
+end
+local function hf_image_run(ctx, name, root, img, old) -- (old: the line's images as they were, by path)
+  local was = old[img.path]
+  local wanted = img.width and markup.cm(img.width, M.text_width(ctx)) * 360000
+  local node
+  if was then -- (the same file: as it was, but its width and alt text)
+    node = xml.copy(was.node)
+  else
+    local ext, width, height = images.info(img.bytes)
+    local file = img.path
+    if not ctx.entries[file] then -- (a file from disk: into word/media/)
+      local n = 1
+      repeat
+        file, n = ("word/media/neoffice%d.%s"):format(n, ext), n + 1
+      until not ctx.entries[file]
+      ctx.entries[file], ctx.files[file] = true, img.bytes
+    end
+    content_type(ctx, "Default", "Extension", ext, "image/" .. ext)
+    local rels, rels_name = hf_rels(ctx, name, true)
+    local list = xml.find(rels, "Relationships")
+    local id, n = nil, 1
+    repeat
+      id, n = "rIdNeo" .. n, n + 1
+    until not has(rels, "Relationship", "Id", id)
+    xml.append(list, xml.elem("Relationship", { { "Id", id }, { "Type", REL .. "image" }, { "Target", (file:gsub("^word/", "")) } }))
+    ctx.entries[rels_name], ctx.dirty[rels_name] = true, true
+    local cx = wanted or math.min(width * 9525, MAX_WIDTH)
+    local cy = math.floor(cx * height / width)
+    local pic = drawing_id(ctx)
+    node = xml.parse(DRAWING:format(cx, cy, pic, pic, xml.escape(vim.fs.basename(file), true), cx, cy)).children[1]
+    xml.set_attr(xml.find(node, "a:blip"), "r:embed", id)
+    ensure_ns(root, "wp")
+    ensure_ns(root, "r")
+  end
+  if was and wanted and img.width ~= was.image.width then -- (its width: the same shape)
+    local extent = xml.find(node, "wp:extent")
+    local cx, cy = tonumber(xml.attr(extent, "cx")), tonumber(xml.attr(extent, "cy"))
+    for _, tag in ipairs({ "wp:extent", "a:ext" }) do
+      local el = cx and cy and xml.find(node, tag)
+      if el then
+        xml.set_attr(el, "cx", tostring(math.floor(wanted)))
+        xml.set_attr(el, "cy", tostring(math.floor(wanted * cy / cx)))
+      end
+    end
+  end
+  local doc_pr = xml.find(node, "wp:docPr")
+  if doc_pr then
+    xml.set_attr(doc_pr, "descr", img.alt or "")
+  end
+  return node
+end
+local function hf_runs(spec, base, image_run)
+  local out = {}
+  local function run(children, piece)
+    local rpr = base and xml.copy(base) or xml.elem("w:rPr")
+    for flag, tag in pairs({ b = "w:b", i = "w:i", u = "w:u", s = "w:strike", h = "w:highlight" }) do
+      if piece[flag] then
+        set_flag(rpr, tag, flag == "u" and "single" or flag == "h" and word_color(markup.named_color(piece.h)) or true)
+      end
+    end
+    if piece.font then
+      set_font(rpr, piece.font)
+    end
+    if piece.size then
+      set_size(rpr, piece.size)
+    end
+    if piece.color then
+      set_color(rpr, piece.color)
+    end
+    local all = #rpr.children > 0 and { rpr } or {}
+    vim.list_extend(all, children)
+    return xml.elem("w:r", {}, all)
+  end
+  for _, piece in ipairs(spec.pieces) do
+    if piece.image then
+      out[#out + 1] = image_run(piece.image)
+    elseif piece.field then
+      out[#out + 1] = xml.elem("w:fldSimple", { { "w:instr", piece.field == "page" and " PAGE " or " NUMPAGES " } }, {
+        run({ xml.elem("w:t", {}, { { text = "1" } }) }, piece),
+      })
+    else
+      local first = true
+      for seg in (piece.text .. "\t"):gmatch("([^\t]*)\t") do
+        if not first then
+          out[#out + 1] = run({ xml.elem("w:tab") }, piece)
+        end
+        if seg ~= "" then
+          out[#out + 1] = run({ xml.elem("w:t", { { "xml:space", "preserve" } }, { { text = seg } }) }, piece)
+        end
+        first = false
+      end
+    end
+  end
+  return out
+end
+-- The header or footer as its line now says (spec: see markup.hf_parse; nil: none).
+function M.set_header_footer(ctx, which, spec)
+  local name, id = hf_part(ctx, which)
+  if not spec then -- (taken away: no section refers to it any more)
+    for _, el in ipairs(sect_prs(ctx)) do
+      local ref = default_ref(el, which)
+      if ref and xml.attr(ref, "r:id") == id then
+        xml.remove(ref)
+      end
+    end
+    ctx.dirty[M.MAIN] = true
+    return
+  end
+  local root = name and xml.find(part(ctx, name) or {}, HF[which].tag)
+  if not root then -- (a new one: for every section that has none)
+    local n = 1
+    while ctx.entries["word/" .. which .. n .. ".xml"] do
+      n = n + 1
+    end
+    name = "word/" .. which .. n .. ".xml"
+    local doc = part(ctx, name, ('<%s xmlns:w="%s" xmlns:r="%s"/>'):format(HF[which].tag, NS.w, NS.r))
+    root = xml.find(doc, HF[which].tag)
+    content_type(ctx, "Override", "PartName", "/" .. name, HF[which].mime)
+    id = add_rel(ctx, HF[which].rel, which .. n .. ".xml")
+    ctx.entries[name] = true
+    for _, el in ipairs(sect_prs(ctx)) do
+      if not default_ref(el, which) then
+        local ref = xml.elem(HF[which].ref, { { "w:type", "default" }, { "r:id", id } })
+        local at = 1 -- (first, as the schema wants: the references before the rest)
+        while el.children[at] and (el.children[at].tag == "w:headerReference" or el.children[at].tag == "w:footerReference") do
+          at = at + 1
+        end
+        xml.append(el, ref, at)
+      end
+    end
+    ctx.dirty[M.MAIN] = true
+  end
+  local read = hf_read(ctx, root, name)
+  local p = read and read.p
+  if not p then -- (what it had, a table, several paragraphs...: one paragraph now, in the Header or Footer style)
+    root.children = {}
+    local style = M.style_id(ctx, which)
+    p = xml.append(root, xml.elem("w:p", {}, { xml.elem("w:pPr", {}, { style and xml.elem("w:pStyle", { { "w:val", style } }) or nil }) }))
+  end
+  local ppr = xml.child(p, "w:pPr") or xml.append(p, xml.elem("w:pPr"), 1)
+  local starts, ends = {}, {} -- (the bookmarks around its text: kept around it)
+  local old = vim.tbl_filter(function(c) return c.tag ~= nil and c.tag ~= "w:pPr" end, p.children)
+  local k = 1
+  while old[k] and old[k].tag == "w:bookmarkStart" do
+    starts[#starts + 1], k = old[k], k + 1
+  end
+  for j = #old, k, -1 do
+    if old[j].tag ~= "w:bookmarkEnd" then
+      break
+    end
+    table.insert(ends, 1, old[j])
+  end
+  p.children = { ppr }
+  ppr.parent = p
+  local jc = xml.child(ppr, "w:jc")
+  if jc then
+    xml.remove(jc)
+  end
+  if spec.align and spec.align ~= "left" then -- (where the schema wants it)
+    local at = #ppr.children + 1
+    for k, c in ipairs(ppr.children) do
+      if (PPR_ORDER[c.tag] or 0) > PPR_ORDER["w:jc"] then
+        at = k
+        break
+      end
+    end
+    xml.append(ppr, xml.elem("w:jc", { { "w:val", spec.align == "justify" and "both" or spec.align } }), at)
+  end
+  local old = {} -- (the images it had, by their file)
+  for _, piece in ipairs(read and read.spec.pieces or {}) do
+    if piece.image then
+      old[piece.image.path] = { node = piece.node, image = piece.image }
+    end
+  end
+  local made = hf_runs(spec, read and read.rpr, function(img) return hf_image_run(ctx, name, root, img, old) end)
+  for _, list in ipairs({ starts, made, ends }) do
+    for _, r in ipairs(list) do
+      xml.append(p, r)
+    end
+  end
+  ctx.dirty[name] = true
+end
+
 -- The sections as the buffer has them: list = { { el = the w:sectPr it had (nil: a new one, from
 -- the one before), want = its attributes, holder = its last paragraph (but the last's) } }. Changes
 -- only what differs; returns whether anything did.
@@ -3472,7 +3881,6 @@ local function comment_id(ctx, c)
 end
 
 -- An image piece (see init.lua): a new image, another file for an image, or new alt text.
-local DRAWING = [[<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="%d" cy="%d"/><wp:docPr id="%d" name="Picture %d" descr=""/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="%s"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=""/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>]]
 
 local function image_node(ctx, img)
   local original = img.original and img.original.image and img.original

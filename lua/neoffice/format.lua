@@ -123,14 +123,17 @@ function M.edits(buf, first, last)
   if header and first + 1 <= header.last then
     local ok = vim.iter(header.styles):all(function(st) return st.attrs ~= nil end)
     if ok and #header.styles > 0 then
-      local tidy = markup.render_header(vim.tbl_map(function(st) return { name = st.name, attrs = st.attrs } end, header.styles))
+      -- (each under the one it is based on as the line shows it: its indentation, its depth)
+      local tidy = markup.render_header(vim.tbl_map(function(st)
+        return { name = st.name, attrs = st.attrs, depth = math.max(0, math.floor(#lines[st.row]:match("^( *)") / 2) - 1) }
+      end, header.styles))
       for k, st in ipairs(header.styles) do -- (each on its own line: tidy's after "---" and "styles:")
         edit(out, st.row - 1, 0, lines[st.row], tidy[k + 2])
       end
     end
     local page = header.page
     if page and page.attrs and not page.bad then -- (the page's settings)
-      edit(out, page.row - 1, 0, lines[page.row], "page: {" .. require("neoffice.pages").render(page.attrs) .. "}")
+      edit(out, page.row - 1, 0, lines[page.row], "page: {" .. require("neoffice.pages").render(page.attrs, true) .. "}")
     end
   end
   for row = first + 1, math.min(last + 1, #lines) do -- formats' lines (no marks on them: the whole line)

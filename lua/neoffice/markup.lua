@@ -287,7 +287,8 @@ function M.header(lines)
     at = at + 1
   end
   second = lines[at] or ""
-  if lines[1] ~= "---" or not (second:match("^styles:%s*$") or second:match("^page:") or second == "---" and at > 2) then
+  if lines[1] ~= "---" or not (second:match("^styles:%s*$") or second:match("^page:") or second:match("^header:") or second:match("^footer:")
+    or second == "---" and at > 2) then
     return nil
   end
   local out = { styles = {} }
@@ -299,8 +300,14 @@ function M.header(lines)
     end
     local name, inside = l:match("^%s+([^:{}]-)%s*:%s*{(.*)}%s*$")
     local page = l:match("^page:%s*{(.*)}%s*$")
+    local which, hf = l:match("^(header):%s*(.-)%s*$")
+    if not which then
+      which, hf = l:match("^(footer):%s*(.-)%s*$")
+    end
     if l:match("^%s*#") then -- (a comment, as in YAML: inactive, as if deleted)
       name = nil
+    elseif which then -- (the document's header, footer: their text, see M.hf_parse)
+      out[which] = { row = r, text = hf }
     elseif l:match("^styles:%s*$") then
       name = nil
     elseif page then
@@ -316,6 +323,95 @@ function M.header(lines)
     end
   end
 end
+-- A header's or footer's text, at the top ("<|> Page \page of \pages"): { align, pieces = { { text,
+-- b, i, u, s } or { field = "page" | "pages" } } }; its page number \page, its pages' \pages
+-- ("\\page" for the characters). "⟦kept⟧": one neoffice doesn't show, kept as it is.
+function M.is_kept(text) -- ("⟦kept: a table, 2 images⟧": what it has, kept as it is)
+  return text ~= nil and text:match("^⟦.*⟧$") ~= nil
+end
+-- What a header neoffice keeps has, said: "⟦kept: a table, 2 images⟧" (counts: { tables, images,
+-- paragraphs, other }).
+function M.kept_text(counts)
+  local said = {}
+  local function say(n, one, many)
+    if n and n > 0 then
+      said[#said + 1] = n == 1 and one or ("%d %s"):format(n, many)
+    end
+  end
+  say(counts.tables, "a table", "tables")
+  say(counts.images, "an image", "images") -- (one in the line neoffice shows; these: floating, or with the rest)
+  say(counts.boxes, "a text box", "text boxes")
+  if #said == 0 then
+    say(counts.paragraphs and counts.paragraphs > 1 and counts.paragraphs or nil, "a paragraph", "paragraphs")
+  end
+  if #said == 0 then
+    said[1] = "more than text"
+  end
+  return "⟦kept: " .. table.concat(said, ", ") .. "⟧"
+end
+M.HF_LOOK = { "b", "i", "u", "s", "h", "font", "size", "color" } -- (how a piece of its text looks)
+function M.hf_parse(text)
+  local block, start = M.block(text)
+  if block.heading or block.title or block.quote or block.list or block.caption or block.vspace or block.toc or block.para then
+    return nil, "a header or footer is a line of text (its alignment mark first, if any: <|> centred, ->> right)"
+  end
+  local ESC, PAGE, PAGES = "\u{E002}", "\u{E000}", "\u{E001}"
+  local body = text:sub(start or 1):gsub("\\\\", ESC):gsub("\\pages%f[%A]", PAGES):gsub("\\page%f[%A]", PAGE):gsub(ESC, "\\\\")
+  local _, chars = M.parse(body)
+  local pieces = {}
+  local CAN = { ch = true, col = true, len = true, esc = true, image = true, b = true, i = true, u = true, s = true, h = true, font = true, size = true, color = true }
+  local NAMES = { link = "a link", footnote = "a footnote", math = "an equation", sup = "a superscript", sub = "a subscript", code = "code", comment = "a comment" }
+  for _, c in ipairs(chars) do
+    if c.span_bad then
+      return nil, c.span_bad
+    end
+    for k in pairs(c) do -- (what it can't have: refused, not dropped)
+      if not CAN[k] then
+        return nil, ("a header or footer can't have %s: its text, bold, italic, underline, strike, a highlight, a font, size or colour ([words]{color = red})"):format(NAMES[k] or k)
+      end
+    end
+    if c.image then -- (a logo: in the line, as wide as it says; not floating, not cropped)
+      for k, v in pairs(c.image) do
+        if k ~= "path" and k ~= "alt" and k ~= "width" and v ~= nil and v ~= false then
+          return nil, ("a header's or footer's image takes only its width (![](logo.png){width = 3cm}), not %s"):format(k)
+        end
+      end
+      pieces[#pieces + 1] = { image = { path = c.image.path, alt = c.image.alt or "", width = c.image.width } }
+    elseif c.ch == PAGE or c.ch == PAGES then -- (a page number: as it looks too)
+      local piece = { field = c.ch == PAGE and "page" or "pages" }
+      for _, k in ipairs(M.HF_LOOK) do
+        piece[k] = c[k]
+      end
+      pieces[#pieces + 1] = piece
+    elseif c.ch ~= "" then
+      local last = pieces[#pieces]
+      if last and last.text and vim.iter(M.HF_LOOK):all(function(k) return last[k] == c[k] end) then
+        last.text = last.text .. c.ch
+      else
+        local piece = { text = c.ch }
+        for _, k in ipairs(M.HF_LOOK) do
+          piece[k] = c[k]
+        end
+        pieces[#pieces + 1] = piece
+      end
+    end
+  end
+  return { align = block.align, pieces = pieces }
+end
+function M.hf_render(spec)
+  local spans = {}
+  for _, p in ipairs(spec.pieces) do
+    local span = { text = p.text or (p.field == "page" and "\\page" or p.field and "\\pages" or ""), raw = p.field and true or nil, image = p.image }
+    for _, k in ipairs(M.HF_LOOK) do
+      span[k] = p[k]
+    end
+    spans[#spans + 1] = span
+  end
+  local text = M.render(spans, {}, true)
+  local mark = spec.align and ALIGN[spec.align]
+  return (mark and spec.align ~= "left" and mark or "") .. text
+end
+
 -- A style's line at the top: indented two spaces more for each style it is based on (depth), its
 -- braces lined up with the others' (width: the widest's indentation and name). (Not YAML as YAML
 -- reads it: a key with braces has none under it; neoffice highlights the lines itself, see init.lua)
@@ -330,11 +426,16 @@ function M.style_width(styles)
   end
   return width
 end
-function M.render_header(styles, page) -- (styles: { { name, attrs, depth } }, in order, or nil; page: its attributes, written)
+function M.render_header(styles, page, hf) -- (styles: { { name, attrs, depth } }, in order, or nil; page: its attributes, written; hf: { header, footer }, their lines' text)
   local width = M.style_width(styles)
   local lines = { "---" }
   if page then
     lines[#lines + 1] = "page: {" .. page .. "}"
+  end
+  for _, which in ipairs({ "header", "footer" }) do
+    if hf and hf[which] then
+      lines[#lines + 1] = which .. ": " .. hf[which]
+    end
   end
   if styles then
     lines[#lines + 1] = "styles:"
@@ -355,6 +456,9 @@ function M.section_line(line)
     return nil
   end
   local attrs, bad = require("neoffice.pages").parse(inside)
+  if attrs and attrs["line-numbers"] then -- (the document's: at its top)
+    attrs, bad = nil, "line numbers are the document's, not a section's: set them on the page's line at the top (page: {..., line-numbers = on})"
+  end
   return { attrs = attrs or {}, bad = bad, text = inside }
 end
 

@@ -2243,10 +2243,21 @@ local function open(buf, path)
       end
     end
   end
+  if doc.sections and doc.fmt.line_numbers then -- (the document's, at its top: see pages.lua)
+    doc.sections[1].view["line-numbers"] = doc.fmt.line_numbers(ctx)
+  end
   local page_line = doc.sections and pages.render(doc.sections[1].view, true) or nil
+  doc.hf = nil -- (its header's and footer's lines: see markup.hf_parse)
+  if doc.sections and doc.fmt.header_footer then
+    doc.hf = {}
+    for _, which in ipairs({ "header", "footer" }) do
+      local got = doc.fmt.header_footer(ctx, which)
+      doc.hf[which] = got and got.text
+    end
+  end
   doc.header = nil
   if page_line and not (M.config.styles ~= false and doc.fmt.style_of) then
-    vim.list_extend(lines, markup.render_header(nil, page_line))
+    vim.list_extend(lines, markup.render_header(nil, page_line, doc.hf))
     lines[#lines + 1] = ""
   end
   if M.config.styles ~= false and doc.fmt.style_of and last_text > 0 then
@@ -2277,7 +2288,7 @@ local function open(buf, path)
     for _, entry in ipairs(shown) do
       doc.header[entry.name:lower()] = entry
     end
-    vim.list_extend(lines, markup.render_header(shown, page_line))
+    vim.list_extend(lines, markup.render_header(shown, page_line, doc.hf))
     lines[#lines + 1] = ""
   end
   local section_rows = {}
@@ -2670,7 +2681,27 @@ local function decorate_rows(buf, doc, lines, s, e, paras, header, number, fresh
   for r = s, header and math.min(header.last, e) or 0 do
     local line = lines[r]
     local s_, e_ = line:find("^%s+[^:{}]-%s*:")
+    local hf_key = r > 1 and r < header.last and (line:match("^header:") or line:match("^footer:"))
     if line == "---" and yaml_query() then -- (as markdown shows them: not here)
+    elseif hf_key then -- (the header's, footer's: its name as YAML's keys, its marks gray, \page and \pages as \newpage)
+      api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, 0, { end_col = 6, hl_group = yaml_query() and "@property.yaml" or "NeofficeStyleName", priority = 150 })
+      api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, 6, { end_col = 7, hl_group = yaml_query() and "@punctuation.delimiter.yaml" or "NeofficeMark", priority = 150 })
+      local text_at = line:find("%S", 8) or #line + 1
+      if vim.tbl_contains(vim.tbl_values(markup.ALIGN), line:sub(text_at, text_at + 3)) then
+        api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, text_at - 1, { end_col = text_at + 2, hl_group = "NeofficeMark", priority = 150 })
+      end
+      local c = line:find("\\", 8, true)
+      while c do
+        if line:sub(c + 1, c + 1) == "\\" then
+          c = line:find("\\", c + 2, true)
+        else
+          local word = line:match("^pages?%f[%A]", c + 1)
+          if word then
+            api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, c - 1, { end_col = c + #word, hl_group = "neofficeBreak", priority = 150 })
+          end
+          c = line:find("\\", c + 1, true)
+        end
+      end
     elseif line ~= "---" and yaml_line(buf, r, line) then -- (as an R Markdown file's YAML: see yaml_line)
     elseif line:match("^%s*#") then -- (a comment, as in YAML)
       api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, 0, { end_col = #line, hl_group = "NeofficeHeaderComment", priority = 150 })
@@ -3874,7 +3905,7 @@ function M.save(buf, target)
 
     -- the sections' page settings (see pages.lua): the document's at its top, each section's from its
     -- line (by its mark: the section it was; without one, a new one); only if they changed
-    local section_plan
+    local section_plan, line_numbers_plan, hf_plan
     if not doc.sections then -- (a section's line where they aren't shown: not dropped without a word)
       for _, block in ipairs(blocks) do
         assert(not block.section, block.section and ("line %d: sections aren't shown (setup({ page = false })), so a section's line can't be written"):format(block.section.row))
@@ -3887,6 +3918,37 @@ function M.save(buf, target)
       if top and top.page then
         assert(not top.page.bad, ("the page's line, at the top (line %d): %s"):format(top.page.row, top.page.bad or ""))
         first = pages.apply(first, top.page.attrs)
+      end
+      if doc.fmt.set_line_numbers and (first["line-numbers"] or "off") ~= (doc.sections[1].view["line-numbers"] or "off") then
+        line_numbers_plan = first["line-numbers"] or "off" -- (the document's: written with the rest, below)
+      end
+      -- (its header and footer: as their lines say, where they changed; a line deleted: kept as it
+      -- is, as the rest a line doesn't say; "header:" with nothing after it: taken away)
+      for _, which in ipairs(top and doc.hf and doc.fmt.set_header_footer and { "header", "footer" } or {}) do
+        local line = top[which]
+        local want, have = line and line.text, doc.hf[which]
+        if line and want == "" then
+          want = nil
+        elseif not line then
+          want = have
+        end
+        if want ~= have then
+          assert(not markup.is_kept(want), ("line %d: ⟦...⟧ is a %s neoffice keeps as it is, as it was; write its text instead, or nothing after %s: to take it away"):format(line and line.row or 0, which, which))
+          local spec, bad
+          if want then
+            spec, bad = markup.hf_parse(want)
+            assert(spec, ("line %d: the %s: %s"):format(line.row, which, bad or ""))
+            for _, piece in ipairs(spec.pieces) do -- (its images' files: from the document, or from disk)
+              if piece.image then
+                local ok, data = pcall(read_image, doc, piece.image.path)
+                assert(ok, ("line %d: the %s: %s"):format(line.row, which, tostring(data):gsub("^.-: ", "", 1)))
+                piece.image.bytes = data
+              end
+            end
+          end
+          hf_plan = hf_plan or {}
+          hf_plan[#hf_plan + 1] = { which = which, spec = spec }
+        end
       end
       local after = blocks.section_after or blocks[#blocks] and blocks[#blocks].section_after
       assert(not after, after and ("line %d: %s"):format(after.row, after.bad))
@@ -4353,6 +4415,12 @@ function M.save(buf, target)
         ctx.dirty[doc.fmt.MAIN] = true
       end
     end
+    if line_numbers_plan then
+      doc.fmt.set_line_numbers(ctx, line_numbers_plan)
+    end
+    for _, h in ipairs(hf_plan or {}) do
+      doc.fmt.set_header_footer(ctx, h.which, h.spec)
+    end
     if section_plan then -- (each section where its line is, with what it says)
       for j, sec in ipairs(section_plan) do
         local first = sec.first_block -- (its first paragraph not in a box: the box's are shown before it)
@@ -4439,6 +4507,15 @@ function M.save(buf, target)
       doc.sections = doc.fmt.sections(ctx, paras)
       for _, sec in ipairs(doc.sections) do
         sec.view = pages.view(sec.props)
+      end
+      if doc.fmt.line_numbers then
+        doc.sections[1].view["line-numbers"] = doc.fmt.line_numbers(ctx)
+      end
+      if doc.hf and doc.fmt.header_footer then
+        for _, which in ipairs({ "header", "footer" }) do
+          local got = doc.fmt.header_footer(ctx, which)
+          doc.hf[which] = got and got.text
+        end
       end
       api.nvim_buf_clear_namespace(buf, M.ns.section, 0, -1)
       doc.section_mark = {}
