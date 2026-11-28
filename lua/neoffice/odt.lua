@@ -603,7 +603,7 @@ local function read_para(ctx, p)
         end
         add({ object = group, visible = true, field = { text = plain(group) } })
         after_space = false
-      elseif tag == "text:reference-mark-start" and (xml.attr(el, "text:name") or ""):match("^ZOTERO_") and (function()
+      elseif tag == "text:reference-mark-start" and ((xml.attr(el, "text:name") or ""):match("^ZOTERO_") or (xml.attr(el, "text:name") or ""):match("^NEOFFICE_FULLCITE ")) and (function()
         for j = k + 1, #node.children do -- (its end, beside it: a citation is one thing, as in Word)
           local c = node.children[j]
           if c.tag == "text:reference-mark-end" and xml.attr(c, "text:name") == xml.attr(el, "text:name") then
@@ -2810,8 +2810,9 @@ local function cite_nodes(ctx, pieces) -- (formatted text: plain, or in spans of
   end
   return out
 end
-function M.new_citation(ctx, json)
-  local name = "ZOTERO_ITEM CSL_CITATION " .. json .. " RND" .. require("neoffice.cite").random_id(10)
+function M.new_citation(ctx, json, full) -- (`full`: its references in full, neoffice's code)
+  local cite = require("neoffice.cite")
+  local name = cite.CODE[full and "full" or "item"] .. json .. " RND" .. cite.random_id(10)
   local group = { children = {} }
   xml.append(group, xml.elem("text:reference-mark-start", { { "text:name", name } }))
   xml.append(group, { text = "[…]" })
@@ -2830,7 +2831,7 @@ function M.citations(ctx)
     for k, c in ipairs(el.children or {}) do
       if c.tag == "text:reference-mark-start" then
         local name = xml.attr(c, "text:name") or ""
-        local kind, data = cite.parse_code(name)
+        local kind, data, full = cite.parse_code(name)
         local stop
         for j = k + 1, #el.children do
           local e = el.children[j]
@@ -2840,9 +2841,9 @@ function M.citations(ctx)
           end
         end
         if kind == "item" and stop then
-          out[#out + 1] = { kind = "item", data = data, set = function(json, pieces)
+          out[#out + 1] = { kind = "item", data = data, full = full or nil, set = function(json, pieces)
             local rnd = name:match("( RND%w+)$") or (" RND" .. cite.random_id(10))
-            local new = "ZOTERO_ITEM CSL_CITATION " .. json .. rnd
+            local new = cite.CODE[full and "full" or "item"] .. json .. rnd
             local from, to = xml.index(c), xml.index(stop)
             for _ = from + 1, to - 1 do
               table.remove(el.children, from + 1)

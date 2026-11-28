@@ -3319,7 +3319,10 @@ end
 
 -- ── Citations (Zotero's, from .bib files: see cite.lua) ─────────────────────
 
-local CITE_INSTR, BIBL_INSTR = "ADDIN ZOTERO_ITEM CSL_CITATION ", 'ADDIN ZOTERO_BIBL {"uncited":[],"omitted":[],"custom":[]} CSL_BIBLIOGRAPHY'
+local BIBL_INSTR = 'ADDIN ZOTERO_BIBL {"uncited":[],"omitted":[],"custom":[]} CSL_BIBLIOGRAPHY'
+local function cite_instr(full) -- (a citation's code, before its JSON: Zotero's, or neoffice's for a reference in full)
+  return "ADDIN " .. require("neoffice.cite").CODE[full and "full" or "item"]
+end
 -- Runs of formatted text (cite.pieces_of) in the formatting of `base` (a w:rPr) but for theirs.
 local function cite_runs(pieces, base)
   local out = {}
@@ -3355,10 +3358,11 @@ local function cite_runs(pieces, base)
   end
   return out
 end
--- A new citation (its code's JSON): its runs, as a field object's (see init.lua), its text to come.
-function M.new_citation(ctx, json)
+-- A new citation (its code's JSON; `full`: its references in full): its runs, as a field object's
+-- (see init.lua), its text to come.
+function M.new_citation(ctx, json, full)
   local group = { children = {} }
-  for _, r in ipairs({ toc_field_char("begin"), toc_instr_run(CITE_INSTR .. json), toc_field_char("separate"), toc_text_run("[…]"), toc_field_char("end") }) do
+  for _, r in ipairs({ toc_field_char("begin"), toc_instr_run(cite_instr(full) .. json), toc_field_char("separate"), toc_text_run("[…]"), toc_field_char("end") }) do
     xml.append(group, r)
   end
   return group
@@ -3384,19 +3388,19 @@ function M.citations(ctx)
   local body = xml.find(ctx.root, "w:body")
   local out, cur = {}, nil
   local function finish(f)
-    local kind, data = cite.parse_code(f.instr)
+    local kind, data, full = cite.parse_code(f.instr)
     if not kind or not f.sep or not f.stop then
       return
     end
     if kind == "item" then
-      out[#out + 1] = { kind = "item", data = data, set = function(json, pieces)
+      out[#out + 1] = { kind = "item", data = data, full = full or nil, set = function(json, pieces)
         local first = f.instr_runs[1]
         for k = 2, #f.instr_runs do
           xml.remove(f.instr_runs[k])
         end
         local t = xml.child(first, "w:instrText")
         t.children = {}
-        xml.append(t, { text = CITE_INSTR .. json })
+        xml.append(t, { text = cite_instr(full) .. json })
         local base = f.result[1] and xml.child(f.result[1], "w:rPr") or xml.child(f.begin, "w:rPr")
         base = base and xml.copy(base)
         for _, r in ipairs(f.result) do
@@ -3418,7 +3422,7 @@ function M.citations(ctx)
         end
         return group
       end }
-      out[#out].code_now_of = function(json) return CITE_INSTR .. json end
+      out[#out].code_now_of = function(json) return cite_instr(full) .. json end
     else
       local rec = { kind = "bibl" }
       function rec.set(entries) -- (its paragraphs: one an entry, the field from the first's start to the last's end)

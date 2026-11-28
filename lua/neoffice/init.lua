@@ -958,7 +958,7 @@ local function pieces(buf, para, new)
             end
             local same = want == "footnote" and o.footnote.text == ch.footnote.text or want == "math" and o.math.tex == ch.math.tex
               or want == "field" and o.field.text == ch.field.text
-              or want == "cite" and require("neoffice.cite").render(o.cite.items) == require("neoffice.cite").render(ch.cite.items)
+              or want == "cite" and require("neoffice.cite").render(o.cite.items, o.cite.full) == require("neoffice.cite").render(ch.cite.items, ch.cite.full)
             if not by_content and same then
               by_content = m
             end
@@ -1011,10 +1011,10 @@ local function pieces(buf, para, new)
         or { footnote = vim.tbl_extend("force", ch.footnote, where, { original = object }) }
     elseif ch.cite then -- a citation from the .bib files: as it was, or (re)written (see cite.lua)
       local cite = require("neoffice.cite")
-      local same = object and object.cite and cite.render(object.cite.items) == cite.render(ch.cite.items)
+      local same = object and object.cite and cite.render(object.cite.items, object.cite.full) == cite.render(ch.cite.items, ch.cite.full)
       local where = { mark = mark and mark[1], row = ch.row, col = ch.col, end_row = ch.end_row, end_col = ch.end_col }
       out[#out + 1] = same and { object = object.node }
-        or { cite = vim.tbl_extend("force", { items = ch.cite.items, original = object and object.cite and object.cite.data }, where) }
+        or { cite = vim.tbl_extend("force", { items = ch.cite.items, full = ch.cite.full, original = object and object.cite and object.cite.data }, where) }
     elseif ch.field then -- a field (citation, date...): kept as it is; its text can't be edited
       if not (object and object.field) then
         object = lost_field(ch) or object
@@ -1733,12 +1733,12 @@ local function read_citations(paras, path)
   local found = {}
   for _, para in ipairs(paras) do
     for _, sp in ipairs(para.spans or {}) do
-      local kind, data
-      if sp.field and sp.field.code then -- (both: "a and f()" would keep f's first only)
-        kind, data = cite.parse_code(sp.field.code)
+      local kind, data, full
+      if sp.field and sp.field.code then -- (all three: "a and f()" would keep f's first only)
+        kind, data, full = cite.parse_code(sp.field.code)
       end
       if kind == "item" then
-        found[#found + 1] = { span = sp, data = data }
+        found[#found + 1] = { span = sp, data = data, full = full or nil }
       end
     end
   end
@@ -1752,7 +1752,7 @@ local function read_citations(paras, path)
   for _, f in ipairs(found) do
     local items = cite.items_of(f.data, entries)
     if items then
-      f.span.cite, f.span.field = { items = items, data = f.data }, nil
+      f.span.cite, f.span.field = { items = items, full = f.full, data = f.data }, nil
     end
   end
 end
@@ -4203,7 +4203,7 @@ function M.save(buf, target)
               table.concat(vim.tbl_map(function(f) return vim.fn.fnamemodify(f, ":~") end, cite.bib_files(doc.path)), ", ")))
           end
           local json = cite.code(piece.cite.items, cite_entries.by_key, "[…]", piece.cite.original)
-          piece.object, piece.cite_new, piece.cite = doc.fmt.new_citation(doc.ctx, json), vim.tbl_extend("force", piece.cite, { json = json }), nil
+          piece.object, piece.cite_new, piece.cite = doc.fmt.new_citation(doc.ctx, json, piece.cite.full), vim.tbl_extend("force", piece.cite, { json = json }), nil
           cites_written = true
         end
       end
@@ -4474,7 +4474,7 @@ function M.save(buf, target)
           local new = piece.image or piece.math or piece.footnote or piece.cite_new
           if new then -- (its mark, once the file is written)
             local data = { node = new.node or piece.object, visible = true }
-            data.cite = piece.cite_new and { items = new.items, data = vim.json.decode(new.json) } or nil
+            data.cite = piece.cite_new and { items = new.items, full = new.full, data = vim.json.decode(new.json) } or nil
             if piece.image then -- (its path, alt text and attributes, as it now is)
               data.image = { path = new.path, alt = new.alt }
               for _, key in ipairs(floats.KEYS) do
@@ -4659,7 +4659,7 @@ function M.save(buf, target)
             else
               f.items = cite.embedded_items(f.data, refs)
             end
-            cits[#cits + 1] = { items = f.items }
+            cits[#cits + 1] = { items = f.items, full = f.full }
           end
         end
         local has_bib = vim.iter(fields):any(function(f) return f.kind == "bibl" end)

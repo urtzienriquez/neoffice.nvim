@@ -591,8 +591,9 @@ end
 
 local math_at, enclosed, link_at -- (below)
 
--- A citation at `pos` ("[see @doe2019, p. 3; @roe2018]", pandoc's: see cite.lua): its items and
--- where it ends; nil when it isn't one (a link "[...](...)", words in a span "[...]{...}").
+-- A citation at `pos` ("[see @doe2019, p. 3; @roe2018]", pandoc's: see cite.lua): its items,
+-- where it ends, and true if its references are in full ("[@doe2019]{.full}"); nil when it isn't
+-- one (a link "[...](...)", words in a span "[...]{...}").
 function M.cite_at(line, pos)
   local p = pos + 1
   while p <= #line do
@@ -602,12 +603,16 @@ function M.cite_at(line, pos)
     elseif c == "[" or c == "\n" then
       return nil
     elseif c == "]" then
-      local nx = line:sub(p + 1, p + 1)
-      if nx == "(" or nx == "{" or not line:sub(pos + 1, p - 1):find("@", 1, true) then
+      local nx, cite = line:sub(p + 1, p + 1), require("neoffice.cite")
+      local full = line:sub(p + 1, p + #cite.FULL) == cite.FULL
+      if nx == "(" or nx == "{" and not full or not line:sub(pos + 1, p - 1):find("@", 1, true) then
         return nil
       end
-      local items = require("neoffice.cite").parse(line:sub(pos + 1, p - 1))
-      return items, items and p + 1 or nil
+      local items = cite.parse(line:sub(pos + 1, p - 1))
+      if not items then
+        return nil
+      end
+      return items, p + 1 + (full and #cite.FULL or 0), full or nil
     else
       p = p + 1
     end
@@ -812,6 +817,9 @@ function M.span_attrs(text)
   for _, a in ipairs((M.attributes(text))) do
     local name = a.name == "colour" and "color" or a.name
     if name ~= "font" and name ~= "size" and name ~= "color" then
+      if not a.name and a.value:match("^%s*%.?full%s*$") then -- (a citation's, misspelt)
+        return nil, "a reference in full is written [@key]{.full}"
+      end
       return nil, ("not an attribute of text: %s (they are font, size, color)"):format(a.name or a.value)
     end
     a.name = name
@@ -1039,7 +1047,7 @@ function M.render(spans, block, strict)
     elseif s.footnote then
       token = "^[" .. escape(s.footnote.text:gsub("\n", " "), false, block.cell) .. "]"
     elseif s.cite then
-      token = require("neoffice.cite").render(s.cite.items)
+      token = require("neoffice.cite").render(s.cite.items, s.cite.full)
     elseif s.field then
       token = "⟦" .. escape(s.field.text:gsub("\n", " "), false, block.cell) .. "⟧"
     elseif s.line_break then
@@ -1539,8 +1547,8 @@ function M.parse(line)
     elseif c == "}" and #braces > 0 then
       cur[table.remove(braces)], pos = false, pos + 1
     elseif c == "[" and not cur.link and M.cite_at(line, pos) then -- (a citation: one thing, as a field)
-      local items, after = M.cite_at(line, pos)
-      pos = token("cite", { items = items }, after)
+      local items, after, full = M.cite_at(line, pos)
+      pos = token("cite", { items = items, full = full }, after)
     elseif c == "[" and not cur.link and not span_close and find_span(pos) then
       local close, inside, after = find_span(pos)
       local attrs, bad = M.span_attrs(inside)

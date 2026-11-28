@@ -4,6 +4,8 @@
 -- that a collaborator's Zotero refreshes it) showing the text pandoc's citeproc formats in the
 -- document's style, all its citations together (numbers, "2020a"...), and its bibliography. Zotero
 -- itself isn't needed: it organizes the library, Better BibTeX exports the .bib.
+-- `[@key]{.full}` is the reference in full, as the bibliography has it (a grant's "my publications"):
+-- a field of neoffice's own (Zotero leaves it alone, it isn't in the bibliography).
 local M = {}
 
 M.SCHEMA = "https://github.com/citation-style-language/schema/raw/master/csl-citation.json"
@@ -34,13 +36,15 @@ function M.parse(inside)
   return #items > 0 and items or nil
 end
 
-function M.render(items)
+-- (`full`: the references in full, "[@key]{.full}")
+function M.render(items, full)
   local parts = {}
   for _, it in ipairs(items) do
     parts[#parts + 1] = (it.prefix ~= "" and it.prefix .. " " or "") .. (it.suppress and "-" or "") .. "@" .. it.key .. (it.suffix or "")
   end
-  return "[" .. table.concat(parts, "; ") .. "]"
+  return "[" .. table.concat(parts, "; ") .. "]" .. (full and M.FULL or "")
 end
+M.FULL = "{.full}"
 
 -- ── Zotero's code ───────────────────────────────────────────────────────────
 
@@ -99,17 +103,25 @@ function M.code(items, refs, text, old)
   return vim.json.encode(out), out
 end
 
+-- The start of a citation's code (then its JSON): Zotero's; a reference in full, neoffice's (as
+-- Zotero's, but another name: Zotero's plugins don't take it for one of theirs, never reformat it).
+M.CODE = { item = "ZOTERO_ITEM CSL_CITATION ", full = "NEOFFICE_FULLCITE CSL_CITATION " }
+
 -- A Zotero field's code ("ADDIN ZOTERO_ITEM CSL_CITATION {...}", "ZOTERO_ITEM CSL_CITATION {...}
--- RNDabc", "ZOTERO_BIBL {...} CSL_BIBLIOGRAPHY"...): "item" and its JSON, "bibl", or nil.
+-- RNDabc", "ZOTERO_BIBL {...} CSL_BIBLIOGRAPHY"...): "item" and its JSON (and true when it is a
+-- reference in full), "bibl", or nil.
 function M.parse_code(code)
   code = vim.trim(code or ""):gsub("^ADDIN%s+", "")
   if code:match("^ZOTERO_BIBL") then
     return "bibl"
   end
-  local json = code:match("^ZOTERO_ITEM%s+CSL_CITATION%s+(%b{})")
+  local name, json = code:match("^([%u_]+)%s+CSL_CITATION%s+(%b{})")
+  if name ~= "ZOTERO_ITEM" and name ~= "NEOFFICE_FULLCITE" then
+    return nil
+  end
   local ok, data = pcall(vim.json.decode, json or "")
   if ok and type(data) == "table" and type(data.citationItems) == "table" then
-    return "item", data
+    return "item", data, name == "NEOFFICE_FULLCITE"
   end
 end
 
@@ -180,6 +192,7 @@ function M.signature(fields, style)
     if f.kind == "bibl" then
       out[#out + 1] = "BIBL"
     else
+      out[#out + 1] = f.full and "FULL" or "CITE"
       local items = {}
       for _, it in ipairs(f.data.citationItems or {}) do
         local d = it.itemData or {}
@@ -355,10 +368,8 @@ local function plain(pieces)
 end
 M.plain = plain
 
--- The text of each citation (`cits`: { { items } }, in the document's order) and of the
--- bibliography (`bib`: wanted), as pandoc's citeproc makes them from `refs` (key -> CSL JSON item)
--- in the style of `csl` (a file; nil: pandoc's own): { texts = { pieces }, bibliography = { pieces } }.
-function M.format(cits, refs, csl, bib)
+-- pandoc's citeproc on markdown `md` (lines), with `refs` and the style of `csl`: its blocks.
+local function citeproc(md, refs, csl)
   local dir = vim.fn.tempname()
   vim.fn.mkdir(dir, "p")
   local list = {}
@@ -367,15 +378,8 @@ function M.format(cits, refs, csl, bib)
     copy.id = key
     list[#list + 1] = copy
   end
-  local md = {}
-  for _, c in ipairs(cits) do
-    md[#md + 1] = M.render(c.items)
-  end
-  if bib then
-    md[#md + 1] = "::: {#refs}\n:::"
-  end
   vim.fn.writefile({ vim.json.encode(list) }, dir .. "/refs.json")
-  vim.fn.writefile(vim.split(table.concat(md, "\n\n"), "\n"), dir .. "/in.md")
+  vim.fn.writefile(md, dir .. "/in.md")
   local cmd = { "pandoc", "--sandbox", "-f", "markdown", "-t", "json", "--citeproc", "--bibliography=" .. dir .. "/refs.json" }
   if csl then
     cmd[#cmd + 1] = "--csl=" .. csl
@@ -384,28 +388,102 @@ function M.format(cits, refs, csl, bib)
   local r = vim.system(cmd):wait()
   vim.fn.delete(dir, "rf")
   assert(r.code == 0, "pandoc couldn't format the citations: " .. vim.trim(r.stderr or ""))
-  local doc = vim.json.decode(r.stdout)
-  local out = { texts = {}, bibliography = {} }
-  for _, block in ipairs(doc.blocks) do
-    if block.t == "Para" and #out.texts < #cits then
-      local cite = block.c[1]
-      assert(cite and (cite.t == "Cite" or cite.t == "Note"), "pandoc didn't read a citation as one: " .. md[#out.texts + 1])
-      out.texts[#out.texts + 1] = pieces_of(block.c)
-    elseif block.t == "Div" and block.c[1][1] == "refs" then
+  return vim.json.decode(r.stdout).blocks
+end
+
+-- The entries of a bibliography (pandoc's "refs" Div in `blocks`): key -> inlines, and in order.
+-- (`bare`: without the number numbered styles put before each, "1.", and its tab)
+local function entries_of(blocks, bare)
+  local by_key, list = {}, {}
+  for _, block in ipairs(blocks) do
+    if block.t == "Div" and block.c[1][1] == "refs" then
       for _, entry in ipairs(block.c[2]) do
         if entry.t == "Div" then
           local inlines = {}
           for _, b in ipairs(entry.c[2]) do
             if b.t == "Para" or b.t == "Plain" then
-              vim.list_extend(inlines, b.c)
+              for _, el in ipairs(b.c) do
+                local classes = el.t == "Span" and el.c[1][2] or {}
+                if bare and vim.tbl_contains(classes, "csl-left-margin") then
+                elseif bare and vim.tbl_contains(classes, "csl-right-inline") then -- (no tab before it then)
+                  vim.list_extend(inlines, el.c[2])
+                else
+                  inlines[#inlines + 1] = el
+                end
+              end
             end
           end
-          out.bibliography[#out.bibliography + 1] = pieces_of(inlines)
+          list[#list + 1] = inlines
+          by_key[(entry.c[1][1] or ""):gsub("^ref%-", "")] = inlines
         end
       end
     end
   end
-  assert(#out.texts == #cits, "pandoc didn't format every citation")
+  return by_key, list
+end
+
+-- The text of each citation (`cits`: { { items, full } }, in the document's order) and of the
+-- bibliography (`bib`: wanted), as pandoc's citeproc makes them from `refs` (key -> CSL JSON item)
+-- in the style of `csl` (a file; nil: pandoc's own): { texts = { pieces }, bibliography = { pieces } }.
+-- A citation `full` is its references as the bibliography has them (not counted among the others:
+-- not numbered, not in the bibliography).
+function M.format(cits, refs, csl, bib)
+  local md, short, full_keys, seen = {}, {}, {}, {}
+  for j, c in ipairs(cits) do
+    if c.full then
+      for _, it in ipairs(c.items) do
+        if not seen[it.key] then
+          seen[it.key], full_keys[#full_keys + 1] = true, "@" .. it.key
+        end
+      end
+    else
+      md[#md + 1], short[#short + 1] = M.render(c.items), j
+    end
+  end
+  if bib then
+    md[#md + 1] = "::: {#refs}\n:::"
+  end
+  local out = { texts = {}, bibliography = {} }
+  if #md > 0 then
+    local blocks = citeproc(vim.split(table.concat(md, "\n\n"), "\n"), refs, csl)
+    local n = 0
+    for _, block in ipairs(blocks) do
+      if block.t == "Para" and n < #short then
+        n = n + 1
+        local cite = block.c[1]
+        assert(cite and (cite.t == "Cite" or cite.t == "Note"), "pandoc didn't read a citation as one: " .. md[n])
+        out.texts[short[n]] = pieces_of(block.c)
+      end
+    end
+    assert(n == #short, "pandoc didn't format every citation")
+    local _, list = entries_of(blocks)
+    for _, inlines in ipairs(list) do
+      out.bibliography[#out.bibliography + 1] = pieces_of(inlines)
+    end
+  end
+  if #full_keys > 0 then -- (the references in full: a bibliography of theirs alone)
+    local blocks = citeproc({ "---", "nocite: |", "  " .. table.concat(full_keys, ", "), "---", "", "::: {#refs}", ":::" }, refs, csl)
+    local by_key = entries_of(blocks, true)
+    for j, c in ipairs(cits) do
+      if c.full then
+        local inlines = {}
+        for k, it in ipairs(c.items) do
+          local entry = assert(by_key[it.key], "pandoc didn't format the reference of @" .. it.key)
+          if k > 1 then
+            vim.list_extend(inlines, { { t = "Str", c = ";" }, { t = "Space" } })
+          end
+          if it.prefix ~= "" then
+            vim.list_extend(inlines, { { t = "Str", c = it.prefix }, { t = "Space" } })
+          end
+          vim.list_extend(inlines, entry)
+          if (it.suffix or "") ~= "" then
+            inlines[#inlines + 1] = { t = "Str", c = it.suffix }
+          end
+        end
+        out.texts[j] = pieces_of(inlines)
+      end
+    end
+  end
   return out
 end
 

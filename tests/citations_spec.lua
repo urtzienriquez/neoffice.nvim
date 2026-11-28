@@ -35,6 +35,30 @@ describe("a citation's syntax", function()
 
   it("in text, \"[@x]\" written as characters stays so (escaped)", function()
     assert.equals("A \\[@x\\] b", markup.render({ { text = "A [@x] b" } }, {}))
+    local line = markup.render({ { text = "A [@x]{.full} b" } }, {})
+    assert.equals("A \\[@x]{.full} b", line)
+    local _, chars = markup.parse(line) -- (read back: those characters)
+    assert.equals("A [@x]{.full} b", table.concat(vim.tbl_map(function(ch) return ch.ch or "" end, chars)))
+    assert.is_nil(vim.iter(chars):find(function(ch) return ch.cite end))
+  end)
+
+  it("[@key]{.full}: the reference in full; only that word after it", function()
+    local _, chars = markup.parse("Mine: [@doe2019; @roe2018]{.full} done")
+    local c = vim.iter(chars):find(function(ch) return ch.cite end)
+    assert.is_true(c.cite.full)
+    assert.same({ "doe2019", "roe2018" }, vim.tbl_map(function(it) return it.key end, c.cite.items))
+    assert.equals("[@doe2019; @roe2018]{.full}", cite.render(c.cite.items, c.cite.full))
+    assert.equals(" done", table.concat(vim.tbl_map(function(ch) return ch.ch or "" end, vim.list_slice(chars, #chars - 4))))
+    for _, line in ipairs({ "[@x]{.fully}", "[@x]{full}", "[@x]{.full", "\\[@x\\]{.full}" }) do
+      local _, cs = markup.parse(line)
+      for _, ch in ipairs(cs) do
+        assert.is_nil(ch.cite, line)
+      end
+    end
+    assert.equals("a reference in full is written [@key]{.full}", select(2, markup.span_attrs("full")))
+    local _, cs = markup.parse("[@x] {.full}") -- (a space between: a citation, then text)
+    local cc = vim.iter(cs):find(function(ch) return ch.cite end)
+    assert.is_nil(cc.cite.full)
   end)
 end)
 
@@ -198,6 +222,80 @@ for _, ext in ipairs({ "docx", "odt" }) do
       assert.truthy(vim.tbl_contains(plain, "(Kim, 2001)"), vim.inspect(plain))
       local kept = vim.iter(codes()):find(function(c) return c.citationID == "zotFro" end)
       assert.same({ "http://zotero.org/users/1/items/ABCD" }, kept.citationItems[1].uris) -- (its link to the library, kept)
+    end)
+
+    local function fulls() -- (the references in full's JSON, in order: neoffice's code)
+      local out = {}
+      local text = main():gsub("&quot;", '"'):gsub("&amp;", "&")
+      local pattern = ext == "odt" and 'reference%-mark%-start text:name="NEOFFICE_FULLCITE CSL_CITATION (%b{})' or "ADDIN NEOFFICE_FULLCITE CSL_CITATION (%b{})"
+      for json in text:gmatch(pattern) do
+        out[#out + 1] = vim.json.decode(json)
+      end
+      return out
+    end
+
+    it("in full ([@key]{.full}): the bibliography's entry in place, not in the bibliography, not counted", function()
+      neo.config.citations = { style = "nature" }
+      if not cite.style_file("nature") then
+        return pending("needs Zotero's nature.csl")
+      end
+      H.set(12, "In this publication: [see @roe2018]{.full}")
+      local n = api.nvim_buf_line_count(0)
+      api.nvim_buf_set_lines(0, n, n, false, { "", "Others [@smith2020a; @doe2019].", "", "\\bibliography" })
+      local said = said_by(H.reopen)
+      assert.is_nil(said:find("failed", 1, true), said)
+      local shown = H.lines()
+      assert.truthy(vim.tbl_contains(shown, "In this publication: [see @roe2018]{.full}"), table.concat(shown, "\n"))
+      assert.truthy(vim.tbl_contains(shown, "Others [@smith2020a; @doe2019]."), table.concat(shown, "\n"))
+      local f = fulls()
+      assert.equals(1, #f)
+      assert.equals("Snakes at night", f[1].citationItems[1].itemData.title)
+      local entry = f[1].properties.plainCitation
+      assert.truthy(entry:find("^see Roe, J%. Snakes at night%. ") and entry:find("Copeia", 1, true), entry) -- (no "1." before it, no tab)
+      assert.equals("1,2", codes()[1].plainCitation or codes()[1].properties.plainCitation) -- (the others: numbered from 1, it isn't one)
+      assert.equals(1, #codes()) -- (not one of Zotero's: its plugins leave it as it is)
+      local text = main():gsub("<w:instrText[^>]*>.-</w:instrText>", ""):gsub('text:name="[^"]*"', "") -- (what shows: not the codes)
+      local _, times = text:gsub("Snakes at night", "")
+      assert.equals(1, times) -- (in place only, not in the bibliography)
+      assert.truthy(text:find("Lizards in the sun", 1, true)) -- (the others: in it)
+      local before = H.bytes(path)
+      vim.bo.modified = true
+      H.save()
+      assert.equals(before, H.bytes(path)) -- (unchanged: not formatted again)
+      local r = H.row(12) -- (a citation again: now in the bibliography; "{.full}" deleted where it is, the line not retyped)
+      local line = H.lines()[r]
+      local at = line:find("{.full}", 1, true)
+      api.nvim_buf_set_text(0, r - 1, at - 1, r - 1, at + 6, {})
+      H.reopen()
+      assert.equals(0, #fulls())
+      assert.equals(2, #codes())
+      assert.equals("see 1", codes()[1].properties.plainCitation)
+      assert.truthy(vim.tbl_contains(H.lines(), "In this publication: [see @roe2018]"))
+      r = H.row(12) -- (and typed right after it: in full again)
+      line = H.lines()[r]
+      api.nvim_buf_set_text(0, r - 1, #line, r - 1, #line, { "{.full}" })
+      H.reopen()
+      assert.equals(1, #fulls())
+      assert.equals(1, #codes())
+    end)
+
+    it("in full, in an author-date style; with words before and after it, two of them", function()
+      H.set(12, "Read [see @smith2020b; @doe2019, ch. 2]{.full}")
+      H.save()
+      local format, calls = cite.format, 0 -- (saved again, not reopened: as written, not written again)
+      cite.format = function(...) calls = calls + 1 return format(...) end
+      H.replace(12, "Read ", "Reading ") -- (its paragraph edited: the citation looked at again)
+      local ok, err = pcall(H.save)
+      cite.format = format
+      assert(ok, err)
+      assert.equals(0, calls)
+      H.reopen()
+      assert.truthy(vim.tbl_contains(H.lines(), "Reading [see @smith2020b; @doe2019, chap. 2]{.full}"), table.concat(H.lines(), "\n"))
+      local entry = fulls()[1].properties.plainCitation
+      assert.equals("see Smith, A. (2020). Lizards in the shade. Oikos.; Doe, J., & Roe, J. (2019). Vipera biology. Press., chap. 2", entry)
+      if ext == "docx" then -- (its italics: the bibliography's)
+        assert.truthy(main():find('<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">Vipera biology</w:t></w:r>', 1, true)) -- (APA's: the book's title)
+      end
     end)
 
     if H.has_libreoffice then

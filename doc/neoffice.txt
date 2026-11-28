@@ -572,6 +572,23 @@ Zotero itself isn't needed: it keeps your library, Better BibTeX the .bib.
 - `[x@y.org]`, a link `[@me](...)` and `\[@x]` are text, not citations. A
   citation in a footnote or in a box isn't supported yet.
 
+A reference in full, as the bibliography has it, where you write it (a grant
+application's publications): `{.full}` after the brackets: >
+
+  I did this and this in this publication:
+
+  [@doe2019]{.full}
+<
+It shows "Doe, J., & Roe, J. (2019). Vipera biology. Press." in the
+document's style (without the number a numbered style puts before each
+entry), formatted again when the style or the key changes. It isn't one of
+the citations: not numbered among them, not in the bibliography (its
+reference is there already). In the file it is a field of neoffice's own,
+with the same data as a Zotero citation but another name, so that Zotero's
+plugins leave it as it is (a collaborator sees, and keeps, its text). Several
+keys, `[@a; @b]{.full}`, give their references one after the other,
+separated by ";".
+
                                                              *neoffice-fields*
 Fields (citations from Zotero or Mendeley, cross-references, dates, page
 numbers, ...) show their text between `⟦ ⟧`. Their text can't be edited, as
