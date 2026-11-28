@@ -539,6 +539,39 @@ is more than text in one formatting (italic words, a citation, a tracked
 change, several paragraphs) is kept as it is: editing its text is refused,
 not written flattened (edit it in Word or LibreOffice). Endnotes show as `￼`.
 
+                                                          *neoffice-citations*
+Citations ~
+Citations come from your .bib files, written as in R Markdown (pandoc's
+syntax): >
+
+  As shown [@smith2020], and [see @doe2019, p. 3; -@roe2018].
+
+  \bibliography
+<
+In the file each is a citation as Zotero's Word and LibreOffice plugins write
+it (a field in Word, a reference mark in LibreOffice), carrying its entries'
+data from the .bib: a collaborator's Zotero refreshes and edits them. Their
+text is formatted by pandoc's citeproc in the document's style, all of them
+together (numbers in a numbered style, "2020a" and "2020b"...), and the
+bibliography (`\bibliography`, a line of its own, typed where it goes) with
+them: at each save where a citation, the bibliography or the style changed.
+Zotero itself isn't needed: it keeps your library, Better BibTeX the .bib.
+
+- The .bib files: those beside the document, and `citations.bib_files` in
+  setup() (else citeref's: citeref.nvim's picker and completion insert keys
+  here too). A key none of them has: the save says so.
+- The style: the one the document's Zotero preferences say (a document a
+  Zotero plugin made, or neoffice once it has citations), else
+  `citations.style` (a CSL style by name, found in Zotero's styles folder or
+  `citations.styles`, or a .csl file), else pandoc's (Chicago author-date).
+  Styles that put citations in footnotes aren't supported yet.
+- Citations Zotero inserted (a collaborator's) show as `[@key]` when their
+  entries are in your .bib (by citation key, DOI, or title and year); others
+  stay as they are, `⟦(Smith, 2020)⟧`, formatted with the rest from the data
+  they carry.
+- `[x@y.org]`, a link `[@me](...)` and `\[@x]` are text, not citations. A
+  citation in a footnote or in a box isn't supported yet.
+
                                                              *neoffice-fields*
 Fields (citations from Zotero or Mendeley, cross-references, dates, page
 numbers, ...) show their text between `⟦ ⟧`. Their text can't be edited, as
@@ -1052,6 +1085,12 @@ setup() is optional. Every field is optional too; these are the defaults: >lua
     conceal = false,       -- hide the marks (except on the cursor line)
     styles = true,         -- the styles at the top (|neoffice-styles|)
     page = true,           -- the page's settings and sections (|neoffice-pages|)
+    citations = {          -- citations from .bib files (|neoffice-citations|)
+      style = "apa",       --   a CSL style (name or file); a document's Zotero
+                           --   preferences say first
+      bib_files = { "~/Documents/library.bib" }, -- (else citeref's)
+      styles = nil,        --   a folder of .csl files (besides Zotero's)
+    },
     show_tabs = true,      -- show tabs as a faint →, non-breaking spaces as a faint · (|'list'|, in its windows only;
                            -- the Tab key types a tab, whatever 'expandtab' says; in a snippet,
                            -- Neovim's or LuaSnip's, it goes to the next field)

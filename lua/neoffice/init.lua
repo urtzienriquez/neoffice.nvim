@@ -32,6 +32,10 @@ M.config = {
   styles = true, -- the document's paragraph styles, at its top ("---" / "styles:" / "  Normal: {...}" / "---")
   page = true, -- its page settings: at its top ("page: {size = A4, margins = 2.5cm}"), and where a section starts ("\\newpage {orientation = landscape}")
   images = true, -- show images in the buffer (needs Neovim's vim.ui.img and a terminal that supports it)
+  -- citations from .bib files ("[@key]", see cite.lua): { style = "apa" (a CSL style's name or file;
+  -- the document's Zotero preferences say first), bib_files = { "~/library.bib" } (else citeref's;
+  -- and those beside the document), styles = "~/csl" (where styles are, besides Zotero's) }
+  citations = nil,
   lsp = true, -- a language server for documents: headings as symbols (gO), folding, hover on comments
   comment_text = false, -- each comment's author and text at the end of its line (:Neoffice comments text)
   -- where .doc files converted by LibreOffice are kept, by their content, so one opens at once the
@@ -928,7 +932,7 @@ local function pieces(buf, para, new)
       goto next_char
     end
     local mark
-    if ch.ch == "￼" or ch.image or ch.math or ch.footnote or ch.field then
+    if ch.ch == "￼" or ch.image or ch.math or ch.footnote or ch.field or ch.cite then
       for _, m in ipairs(objects) do
         if m[2] == ch.row and m[3] == ch.col and doc.object[m[1]].visible and not used_object[m[1]] then
           mark = m
@@ -939,9 +943,9 @@ local function pieces(buf, para, new)
       -- is typed at their start; it ends where it ends. Else one of the same footnote, equation or
       -- field, not taken: moved with dd and p)
       local function kind_of(o)
-        return o and (o.footnote and "footnote" or o.math and "math" or o.field and "field") or nil
+        return o and (o.footnote and "footnote" or o.math and "math" or o.field and "field" or o.cite and "cite") or nil
       end
-      local want = ch.footnote and "footnote" or ch.math and "math" or ch.field and "field" or nil
+      local want = ch.footnote and "footnote" or ch.math and "math" or ch.field and "field" or ch.cite and "cite" or nil
       if want and not (mark and kind_of(doc.object[mark[1]]) == want) then
         local by_end, by_content
         for _, m in ipairs(objects) do
@@ -954,6 +958,7 @@ local function pieces(buf, para, new)
             end
             local same = want == "footnote" and o.footnote.text == ch.footnote.text or want == "math" and o.math.tex == ch.math.tex
               or want == "field" and o.field.text == ch.field.text
+              or want == "cite" and require("neoffice.cite").render(o.cite.items) == require("neoffice.cite").render(ch.cite.items)
             if not by_content and same then
               by_content = m
             end
@@ -962,7 +967,7 @@ local function pieces(buf, para, new)
         mark = by_end or by_content or mark
       end
     end
-    if mark and (ch.footnote or ch.math or ch.field) then
+    if mark and (ch.footnote or ch.math or ch.field or ch.cite) then
       used_object[mark[1]] = true
     end
     local object = mark and doc.object[mark[1]]
@@ -1004,6 +1009,12 @@ local function pieces(buf, para, new)
       local where = { mark = mark and mark[1], row = ch.row, col = ch.col, end_row = ch.end_row, end_col = ch.end_col }
       out[#out + 1] = same and { object = object.node, note = object.footnote } -- (note: in case it must be written again)
         or { footnote = vim.tbl_extend("force", ch.footnote, where, { original = object }) }
+    elseif ch.cite then -- a citation from the .bib files: as it was, or (re)written (see cite.lua)
+      local cite = require("neoffice.cite")
+      local same = object and object.cite and cite.render(object.cite.items) == cite.render(ch.cite.items)
+      local where = { mark = mark and mark[1], row = ch.row, col = ch.col, end_row = ch.end_row, end_col = ch.end_col }
+      out[#out + 1] = same and { object = object.node }
+        or { cite = vim.tbl_extend("force", { items = ch.cite.items, original = object and object.cite and object.cite.data }, where) }
     elseif ch.field then -- a field (citation, date...): kept as it is; its text can't be edited
       if not (object and object.field) then
         object = lost_field(ch) or object
@@ -1198,7 +1209,7 @@ end
 
 local PIECE_KEYS = { "text", "props", "link", "insert", "font", "size", "color", "b", "i", "u", "s", "h", "sup", "sub", "object",
   "note", "image", "math", "footnote", "deletion", "deleted", "part", "segs", "line_break", "page_break", "insert_start",
-  "insert_end", "comment_start", "comment_end", "paragraph_mark", "mark", "original", "visible" }
+  "insert_end", "comment_start", "comment_end", "paragraph_mark", "mark", "original", "visible", "cite", "cite_new" }
 local PIECE_KNOWN = {}
 for _, key in ipairs(PIECE_KEYS) do
   PIECE_KNOWN[key] = true
@@ -1715,6 +1726,46 @@ local function separator(text)
   end
   return ""
 end
+-- Zotero's citations of the document (fields, see cite.lua) whose items are all entries of its .bib
+-- files: shown as the buffer writes them, "[@smith2020]", editable; the others stay ⟦...⟧, kept.
+local function read_citations(paras, path)
+  local cite = require("neoffice.cite")
+  local found = {}
+  for _, para in ipairs(paras) do
+    for _, sp in ipairs(para.spans or {}) do
+      local kind, data
+      if sp.field and sp.field.code then -- (both: "a and f()" would keep f's first only)
+        kind, data = cite.parse_code(sp.field.code)
+      end
+      if kind == "item" then
+        found[#found + 1] = { span = sp, data = data }
+      end
+    end
+  end
+  if #found == 0 or vim.fn.executable("pandoc") ~= 1 then
+    return
+  end
+  local ok, entries = pcall(cite.entries, cite.bib_files(path))
+  if not ok then
+    return vim.notify("neoffice: the .bib files couldn't be read: " .. tostring(entries):gsub("^.-:%d+: ", ""), vim.log.levels.WARN)
+  end
+  for _, f in ipairs(found) do
+    local items = cite.items_of(f.data, entries)
+    if items then
+      f.span.cite, f.span.field = { items = items, data = f.data }, nil
+    end
+  end
+end
+
+-- The style of a document's citations: the CSL file of the one its Zotero preferences say, else
+-- setup()'s (citations.style); nil: pandoc's own.
+local function cite_style(fmt, ctx)
+  local cite = require("neoffice.cite")
+  local prefs = fmt.zotero_prefs and fmt.zotero_prefs(ctx)
+  local style = cite.style_of_prefs(prefs) or (M.config.citations or {}).style
+  return cite.style_file(style), style
+end
+
 local function find_captions(paras)
   -- (an insertion's or a comment's start or end among them: stepped over, and kept where it is, as
   -- when the caption was typed with changes tracked)
@@ -1977,6 +2028,7 @@ local function open(buf, path)
     vim.notify("neoffice: a table inside a table's cell isn't shown; it is kept as it is", vim.log.levels.WARN)
   end
   find_captions(paras)
+  read_citations(paras, path)
   hoist_floats(paras, fmt.page and fmt.page(ctx))
   ctx.dirty, ctx.files = {}, {} -- parts to write on save (name -> true, or content for new files)
   local doc = { path = path, base = base, is_doc = ext == "doc", fmt = fmt, ctx = ctx, paras = {}, tocs = {}, run = {}, object = {}, comment = {}, change = {}, caption_seps = {}, caption_as = {}, boxes = {}, link_props = setmetatable({}, { __mode = "k" }) }
@@ -1984,6 +2036,9 @@ local function open(buf, path)
   doc.tracking = M.config.track_changes
   if doc.tracking == nil then
     doc.tracking = ctx.tracking or false
+  end
+  if fmt.citations then -- (its citations as written: formatted again only when they change, see M.save)
+    ctx.cite_sig = require("neoffice.cite").signature(fmt.citations(ctx), (cite_style(fmt, ctx)))
   end
   doc.protection = protection
   if protection == "tracked" then -- (whatever setup() says)
@@ -4080,6 +4135,8 @@ function M.save(buf, target)
     end
 
     local plans, equations = {}, {}
+    local cite_entries -- (the .bib files' entries, read when a citation needs them)
+    local cites_written = false -- (a citation written new in this save: its text to be formatted, whatever else)
     local reusable = not doc.all_dirty and not doc.untracked and not doc.tracking and next(restyle) == nil
     local first_block = M.first_paragraphs(#blocks, function(k) -- (first paragraphs: see M.first_paragraphs)
       local b = blocks[k]
@@ -4136,12 +4193,25 @@ function M.save(buf, target)
       for _, piece in ipairs(list) do
         if piece.math then
           equations[#equations + 1] = piece.math
+        elseif piece.cite then -- (a citation typed or edited: a Zotero field, its text formatted below)
+          local cite = require("neoffice.cite")
+          assert(doc.fmt.new_citation, "citations can't be written in this document")
+          assert(not block.box, ("line %d: a citation in a box isn't written yet"):format(block.first))
+          cite_entries = cite_entries or cite.entries(cite.bib_files(doc.path))
+          for _, it in ipairs(piece.cite.items) do
+            assert(cite_entries.by_key[it.key], ("line %d: @%s isn't an entry of the .bib files (%s)"):format(block.first, it.key,
+              table.concat(vim.tbl_map(function(f) return vim.fn.fnamemodify(f, ":~") end, cite.bib_files(doc.path)), ", ")))
+          end
+          local json = cite.code(piece.cite.items, cite_entries.by_key, "[…]", piece.cite.original)
+          piece.object, piece.cite_new, piece.cite = doc.fmt.new_citation(doc.ctx, json), vim.tbl_extend("force", piece.cite, { json = json }), nil
+          cites_written = true
         end
       end
       assert(not kind.vspace_bad, kind.vspace_bad and ("line %d: %s"):format(block.first, kind.vspace_bad))
       if kind.toc then -- (a table of contents...: between paragraphs of the text; a new one, a table of contents only)
         assert(not block.cell and not block.box, ("line %d: %s goes between paragraphs of the text, not in a table cell or a box"):format(block.first, markup.INDEX_LINES[kind.toc]))
-        assert(old_of[k] or kind.toc == "contents", ("line %d: %s is kept where the document has one, but neoffice can't make a new one (\\tableofcontents it can)"):format(block.first, markup.INDEX_LINES[kind.toc]))
+        assert(old_of[k] or kind.toc == "contents" or kind.toc == "bibliography" and doc.fmt.new_bibliography,
+          ("line %d: %s is kept where the document has one, but neoffice can't make a new one (\\tableofcontents and \\bibliography it can)"):format(block.first, markup.INDEX_LINES[kind.toc]))
       end
       -- (one that was \vspace and isn't now, typed over: nothing of the space to stay on it)
       kind.was_vspace = old_of[k] and not kind.vspace and (markup.block(doc.texts[old_of[k]] or "")).vspace ~= nil or nil
@@ -4202,6 +4272,7 @@ function M.save(buf, target)
     end
     local restore = checkpoint(ctx, notes)
     local integrity_after
+    local cite_handles, cite_sig -- (the citations formatted in this save, what they now are: kept after it, see below)
     local tocs_now, new_tocs, heading_key = {}, {}, doc.heading_key -- (tables of contents...: kept, new ones; the headings: see below)
     local written, failure = pcall(function()
     -- the styles first (what the paragraphs are written against); those whose look changed (also
@@ -4400,9 +4471,10 @@ function M.save(buf, target)
         end
         ctx.dirty[doc.fmt.MAIN] = true
         for _, piece in ipairs(plan.pieces) do -- images written now: they are the document's from now on
-          local new = piece.image or piece.math or piece.footnote
+          local new = piece.image or piece.math or piece.footnote or piece.cite_new
           if new then -- (its mark, once the file is written)
-            local data = { node = new.node, visible = true }
+            local data = { node = new.node or piece.object, visible = true }
+            data.cite = piece.cite_new and { items = new.items, data = vim.json.decode(new.json) } or nil
             if piece.image then -- (its path, alt text and attributes, as it now is)
               data.image = { path = new.path, alt = new.alt }
               for _, key in ipairs(floats.KEYS) do
@@ -4445,7 +4517,8 @@ function M.save(buf, target)
         end
       end
       local title = doc.fmt.toc_title and doc.fmt.toc_title(ctx, before) and before or nil
-      local el = doc.fmt.new_toc(ctx, headings, title)
+      local is_bib = (markup.block(blocks[t.k].text)).toc == "bibliography"
+      local el = is_bib and doc.fmt.new_bibliography(ctx) or doc.fmt.new_toc(ctx, headings, title)
       local parent, at = t.place.parent, xml.index(t.place)
       xml.remove(t.place)
       xml.append(parent, el, at)
@@ -4453,7 +4526,8 @@ function M.save(buf, target)
       ctx.dirty[doc.fmt.MAIN] = true
     end
     heading_key = table.concat(vim.tbl_map(function(h) return h.level .. " " .. h.text end, headings), "\n")
-    if doc.fmt.update_fields_on_open and next(tocs_now) and (#new_tocs > 0 or heading_key ~= doc.heading_key) then
+    local new_contents = vim.iter(new_tocs):any(function(t) return (markup.block(blocks[t.k].text)).toc ~= "bibliography" end)
+    if doc.fmt.update_fields_on_open and next(tocs_now) and (new_contents or heading_key ~= doc.heading_key) then
       doc.fmt.update_fields_on_open(ctx)
     end
     if #deleted > 0 then
@@ -4564,6 +4638,63 @@ function M.save(buf, target)
     if doc.fmt.unique_drawings then
       doc.fmt.unique_drawings(ctx)
     end
+    -- the citations formatted again (all together: their numbers, "2020a"...), and the bibliography,
+    -- when they or the style changed since it was written
+    if doc.fmt.citations then
+      local cite = require("neoffice.cite")
+      local fields = doc.fmt.citations(ctx)
+      local csl, style = cite_style(doc.fmt, ctx)
+      cite_sig = cite.signature(fields, csl)
+      if (cite_sig ~= ctx.cite_sig or cites_written) and #fields > 0 then
+        cite_entries = cite_entries or cite.entries(cite.bib_files(doc.path))
+        local refs, cits = {}, {}
+        for _, f in ipairs(fields) do
+          if f.kind == "item" then
+            f.items = cite.items_of(f.data, cite_entries)
+            f.mapped = f.items ~= nil
+            if f.mapped then
+              for _, it in ipairs(f.items) do
+                refs[it.key] = cite_entries.by_key[it.key]
+              end
+            else
+              f.items = cite.embedded_items(f.data, refs)
+            end
+            cits[#cits + 1] = { items = f.items }
+          end
+        end
+        local has_bib = vim.iter(fields):any(function(f) return f.kind == "bibl" end)
+        local out = cite.format(cits, refs, csl, has_bib)
+        cite_handles = {}
+        local j = 0
+        for _, f in ipairs(fields) do
+          if f.kind == "item" then
+            j = j + 1
+            local text = cite.plain(out.texts[j])
+            local json
+            if f.mapped then
+              json = cite.code(f.items, refs, text, f.data)
+            else -- (Zotero's own data, kept: its text as now formatted)
+              local d = vim.deepcopy(f.data)
+              d.properties = vim.tbl_extend("force", d.properties or {}, { formattedCitation = text, plainCitation = text })
+              json = vim.json.encode(d)
+            end
+            f.set(json, out.texts[j])
+            f.json, f.code_now = json, f.code_now_of and f.code_now_of(json)
+            cite_handles[f.data.citationID or ""] = f
+          else
+            f.set(out.bibliography)
+            for k, nodes in pairs(tocs_now) do -- (its paragraphs as they now are: removed with its line)
+              if f.nodes and nodes[1] == f.nodes[1] then
+                tocs_now[k] = f.nodes
+              end
+            end
+          end
+        end
+        if doc.fmt.set_zotero_prefs and not doc.fmt.zotero_prefs(ctx) then -- (for Zotero's plugins: the style, how fields are kept)
+          doc.fmt.set_zotero_prefs(ctx, cite.prefs(style, doc.fmt.ZOTERO_FIELD_TYPE))
+        end
+      end
+    end
     local entries, trees = doc.fmt.save(ctx, live)
     for _, c in ipairs(doc.fmt.comment_kept and live.comments or {}) do -- (every comment you see: in the document)
       assert(doc.fmt.comment_kept(ctx, c), ("neoffice would have lost the comment \"%s\" (this is a bug in neoffice, please report it)"):format(vim.fn.strcharpart(c.text or "", 0, 40)))
@@ -4605,6 +4736,27 @@ function M.save(buf, target)
         doc.object[p.new.mark] = nil
       end
       M.place(buf, "object", p.data, p.new.row, p.new.col, p.new.end_row, p.new.end_col)
+    end
+    if cite_sig then
+      ctx.cite_sig = cite_sig
+    end
+    for _, data in pairs(cite_handles and doc.object or {}) do -- (citations formatted again: as they now are)
+      local cid
+      if data.cite then
+        cid = data.cite.data and data.cite.data.citationID
+      elseif data.field and data.field.code then
+        local _, d = require("neoffice.cite").parse_code(data.field.code)
+        cid = d and d.citationID
+      end
+      local h = cid and cite_handles[cid]
+      if h and h.group then
+        data.node = h.group()
+        if data.cite then
+          data.cite.data = vim.json.decode(h.json)
+        else
+          data.field.code = h.code_now or data.field.code
+        end
+      end
     end
     doc.paras, doc.texts, doc.sigs, doc.caption_seps, doc.boxes, doc.caption_as = paras, texts, {}, seps, box_keys, written_as
     doc.tocs, doc.heading_key = tocs_now, heading_key

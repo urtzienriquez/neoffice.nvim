@@ -878,8 +878,8 @@ function M.indexes(ctx)
         pending = true
       elseif el.tag == "w:instrText" and pending then
         local instr = xml.text(el)
-        if instr:match("^%s*TOC%f[%W]") then
-          active, depth = { kind = index_kind(instr), node = p, nodes = { p } }, 1
+        if instr:match("^%s*TOC%f[%W]") or instr:match("^%s*ADDIN%s+ZOTERO_BIBL") then -- (and Zotero's bibliography: see cite.lua)
+          active, depth = { kind = instr:match("ZOTERO_BIBL") and "bibliography" or index_kind(instr), node = p, nodes = { p } }, 1
           out[p] = active
         end
         pending = false
@@ -1135,7 +1135,7 @@ local function read_para(ctx, p)
         end
         local result = table.concat(vim.tbl_map(xml.text, xml.collect(group, { ["w:t"] = true })))
         local instr = table.concat(vim.tbl_map(xml.text, xml.collect(group, { ["w:instrText"] = true })))
-        add({ object = group, visible = true, field = { text = result, seq = M.seq_name(instr) } })
+        add({ object = group, visible = true, field = { text = result, seq = M.seq_name(instr), code = instr } })
         k = stop
       elseif tag == "w:pPr" then
         block = block_of(ctx, el)
@@ -3316,6 +3316,237 @@ function M.set_header_footer(ctx, which, spec)
   end
   ctx.dirty[name] = true
 end
+
+-- ── Citations (Zotero's, from .bib files: see cite.lua) ─────────────────────
+
+local CITE_INSTR, BIBL_INSTR = "ADDIN ZOTERO_ITEM CSL_CITATION ", 'ADDIN ZOTERO_BIBL {"uncited":[],"omitted":[],"custom":[]} CSL_BIBLIOGRAPHY'
+-- Runs of formatted text (cite.pieces_of) in the formatting of `base` (a w:rPr) but for theirs.
+local function cite_runs(pieces, base)
+  local out = {}
+  for _, piece in ipairs(pieces) do
+    local rpr = base and xml.copy(base) or xml.elem("w:rPr")
+    for _, tag in ipairs({ "w:b", "w:i", "w:u", "w:strike", "w:vertAlign" }) do
+      local el = xml.child(rpr, tag)
+      if el then
+        xml.remove(el)
+      end
+    end
+    local f = piece.flags or {}
+    for flag, tag in pairs({ b = "w:b", i = "w:i", s = "w:strike" }) do
+      if f[flag] then
+        set_flag(rpr, tag, true)
+      end
+    end
+    if f.u then
+      set_flag(rpr, "w:u", "single")
+    end
+    if f.sup or f.sub then
+      set_flag(rpr, "w:vertAlign", f.sup and "superscript" or "subscript")
+    end
+    for k, chunk in ipairs(vim.split(piece.text, "\t", { plain = true })) do
+      local kids = #rpr.children > 0 and { xml.copy(rpr) } or {}
+      if k > 1 then
+        out[#out + 1] = xml.elem("w:r", {}, vim.list_extend(vim.list_slice(kids), { xml.elem("w:tab") }))
+      end
+      if chunk ~= "" then
+        out[#out + 1] = xml.elem("w:r", {}, vim.list_extend(kids, { xml.elem("w:t", { { "xml:space", "preserve" } }, { { text = chunk } }) }))
+      end
+    end
+  end
+  return out
+end
+-- A new citation (its code's JSON): its runs, as a field object's (see init.lua), its text to come.
+function M.new_citation(ctx, json)
+  local group = { children = {} }
+  for _, r in ipairs({ toc_field_char("begin"), toc_instr_run(CITE_INSTR .. json), toc_field_char("separate"), toc_text_run("[…]"), toc_field_char("end") }) do
+    xml.append(group, r)
+  end
+  return group
+end
+-- A new bibliography: a paragraph holding Zotero's field, its entries to come.
+function M.new_bibliography(ctx)
+  local style = M.style_id(ctx, "Bibliography")
+  return xml.elem("w:p", {}, {
+    xml.elem("w:pPr", {}, { style and xml.elem("w:pStyle", { { "w:val", style } }) or nil }),
+    toc_field_char("begin"), toc_instr_run(BIBL_INSTR), toc_field_char("separate"), toc_field_char("end"),
+  })
+end
+local function para_of(el)
+  while el and el.tag ~= "w:p" do
+    el = el.parent
+  end
+  return el
+end
+-- The document's Zotero fields, in order: { kind = "item", data = its JSON, set(json, pieces) } and
+-- { kind = "bibl", set(entries), nodes() }, set writing their code and text (see init.lua).
+function M.citations(ctx)
+  local cite = require("neoffice.cite")
+  local body = xml.find(ctx.root, "w:body")
+  local out, cur = {}, nil
+  local function finish(f)
+    local kind, data = cite.parse_code(f.instr)
+    if not kind or not f.sep or not f.stop then
+      return
+    end
+    if kind == "item" then
+      out[#out + 1] = { kind = "item", data = data, set = function(json, pieces)
+        local first = f.instr_runs[1]
+        for k = 2, #f.instr_runs do
+          xml.remove(f.instr_runs[k])
+        end
+        local t = xml.child(first, "w:instrText")
+        t.children = {}
+        xml.append(t, { text = CITE_INSTR .. json })
+        local base = f.result[1] and xml.child(f.result[1], "w:rPr") or xml.child(f.begin, "w:rPr")
+        base = base and xml.copy(base)
+        for _, r in ipairs(f.result) do
+          xml.remove(r)
+        end
+        local at = xml.index(f.sep)
+        for k, r in ipairs(cite_runs(pieces, base)) do
+          xml.append(f.sep.parent, r, at + k)
+        end
+        ctx.dirty[M.MAIN] = true
+      end, group = function() -- (its runs as they now are: a copy, as a field object's)
+        local parent = f.begin.parent
+        if parent ~= f.stop.parent then
+          return nil
+        end
+        local group = { children = {} }
+        for k = xml.index(f.begin), xml.index(f.stop) do
+          xml.append(group, xml.copy(parent.children[k]))
+        end
+        return group
+      end }
+      out[#out].code_now_of = function(json) return CITE_INSTR .. json end
+    else
+      local rec = { kind = "bibl" }
+      function rec.set(entries) -- (its paragraphs: one an entry, the field from the first's start to the last's end)
+        local p1, pn = para_of(f.begin), para_of(f.stop)
+        if not p1 or not pn or f.sep.parent ~= p1 or p1.parent ~= pn.parent then
+          return -- (not as Zotero writes it: kept as it is)
+        end
+        local parent = p1.parent
+        local entry_ppr = (pn ~= p1 and xml.child(pn, "w:pPr") or xml.child(p1, "w:pPr"))
+        entry_ppr = entry_ppr and xml.copy(entry_ppr)
+        local base = f.result[1] and xml.child(f.result[1], "w:rPr")
+        base = base and xml.copy(base)
+        local at = xml.index(f.sep)
+        while #p1.children > at do
+          table.remove(p1.children)
+        end
+        if pn ~= p1 then
+          local k = xml.index(p1) + 1
+          while parent.children[k] and parent.children[k] ~= pn do
+            table.remove(parent.children, k)
+          end
+          xml.remove(pn)
+        end
+        if f.stop.parent then
+          xml.remove(f.stop)
+        end
+        local last, nodes = p1, { p1 }
+        for k, entry in ipairs(entries) do
+          local p = p1
+          if k > 1 then
+            p = xml.append(parent, xml.elem("w:p", {}, { entry_ppr and xml.copy(entry_ppr) or nil }), xml.index(last) + 1)
+            nodes[#nodes + 1] = p
+          end
+          for _, r in ipairs(cite_runs(entry, base)) do
+            xml.append(p, r)
+          end
+          last = p
+        end
+        xml.append(last, f.stop)
+        rec.nodes = nodes
+        ctx.dirty[M.MAIN] = true
+      end
+      out[#out + 1] = rec
+    end
+  end
+  for _, r in ipairs(body and xml.collect(body, { ["w:r"] = true }, { ["w:del"] = true, ["w:txbxContent"] = true }) or {}) do
+    local char = xml.child(r, "w:fldChar")
+    local kind = char and xml.attr(char, "w:fldCharType")
+    if cur then
+      if kind == "begin" then
+        cur.depth = cur.depth + 1
+        if cur.sep then
+          cur.result[#cur.result + 1] = r
+        end
+      elseif kind == "end" then
+        cur.depth = cur.depth - 1
+        if cur.depth == 0 then
+          cur.stop = r
+          finish(cur)
+          cur = nil
+        elseif cur.sep then
+          cur.result[#cur.result + 1] = r
+        end
+      elseif kind == "separate" and cur.depth == 1 then
+        cur.sep = r
+      elseif not cur.sep then
+        local it = cur.depth == 1 and xml.child(r, "w:instrText")
+        if it then
+          cur.instr = cur.instr .. xml.text(it)
+          cur.instr_runs[#cur.instr_runs + 1] = r
+        end
+      else
+        cur.result[#cur.result + 1] = r
+      end
+    elseif kind == "begin" then
+      cur = { begin = r, instr = "", instr_runs = {}, result = {}, depth = 1 }
+    end
+  end
+  return out
+end
+-- Zotero's preferences for the document (its style...: see cite.prefs), in its custom properties
+-- as Word's plugin keeps them (ZOTERO_PREF_1, _2... of 255 characters).
+local CUSTOM = "docProps/custom.xml"
+local VT = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
+function M.zotero_prefs(ctx)
+  local doc = part(ctx, CUSTOM)
+  local parts = {}
+  for _, prop in ipairs(doc and xml.collect(doc, { property = true }) or {}) do
+    local n = (xml.attr(prop, "name") or ""):match("^ZOTERO_PREF_(%d+)$")
+    if n then
+      parts[tonumber(n)] = xml.text(prop)
+    end
+  end
+  return #parts > 0 and table.concat(parts) or nil
+end
+function M.set_zotero_prefs(ctx, data)
+  local doc = part(ctx, CUSTOM, '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="' .. VT .. '"/>')
+  local props = xml.find(doc, "Properties")
+  local top = 1
+  for _, prop in ipairs(vim.list_slice(props.children)) do
+    if prop.tag == "property" then
+      if (xml.attr(prop, "name") or ""):match("^ZOTERO_PREF_%d+$") then
+        xml.remove(prop)
+      else
+        top = math.max(top, tonumber(xml.attr(prop, "pid") or "") or 1)
+      end
+    end
+  end
+  for k = 1, math.ceil(#data / 255) do
+    top = top + 1
+    xml.append(props, xml.elem("property", { { "fmtid", "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" }, { "pid", tostring(top) }, { "name", "ZOTERO_PREF_" .. k } }, {
+      xml.elem("vt:lpwstr", {}, { { text = data:sub((k - 1) * 255 + 1, k * 255) } }),
+    }))
+  end
+  ctx.dirty[CUSTOM], ctx.entries[CUSTOM] = true, true
+  content_type(ctx, "Override", "PartName", "/" .. CUSTOM, "application/vnd.openxmlformats-officedocument.custom-properties+xml")
+  local rels = part(ctx, "_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
+  local type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
+  if not has(rels, "Relationship", "Type", type) then
+    local id, n = nil, 1
+    repeat
+      id, n = "rIdNeo" .. n, n + 1
+    until not has(rels, "Relationship", "Id", id)
+    xml.append(xml.find(rels, "Relationships"), xml.elem("Relationship", { { "Id", id }, { "Type", type }, { "Target", CUSTOM } }))
+    ctx.dirty["_rels/.rels"] = true
+  end
+end
+M.ZOTERO_FIELD_TYPE = "Field"
 
 -- The sections as the buffer has them: list = { { el = the w:sectPr it had (nil: a new one, from
 -- the one before), want = its attributes, holder = its last paragraph (but the last's) } }. Changes

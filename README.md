@@ -45,6 +45,9 @@ else in the file stays exactly as it was.
 - Floating images and boxes, placed by meaning, not coordinates: `{width = 6cm, float = right}`;
   a box (a text box, a frame) as `::: {float = right} … :::`, its paragraphs editable (a figure with
   its caption, a sidebar). Charts, shapes and other drawings show by name (`⟦chart⟧`) and are kept.
+- Citations from your .bib files, as in R Markdown: `[@smith2020]`, `[see @doe2019, p. 3]`, and
+  `\bibliography`. Written as Zotero's Word and LibreOffice plugins write them (a collaborator's
+  Zotero refreshes them), formatted by pandoc in the document's CSL style. Zotero isn't needed.
 - Footnotes (`^[note]`), images (`![alt](path){width = 50%}`, shown with `vim.ui.img`), equations
   as LaTeX (`$…$`, `$$…$$`, `.docx`), and fields and citations, shown as `⟦…⟧` and kept.
 - Comments: add, reply, resolve and delete, in a side panel.

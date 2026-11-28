@@ -143,7 +143,7 @@ end
 M.caption_kind = caption_kind
 
 -- A table of contents, a list of figures or of tables: a line of its own, as in LaTeX (see init.lua).
-M.INDEX_LINES = { contents = "\\tableofcontents", figures = "\\listoffigures", tables = "\\listoftables" }
+M.INDEX_LINES = { contents = "\\tableofcontents", figures = "\\listoffigures", tables = "\\listoftables", bibliography = "\\bibliography" }
 function M.prefix(block)
   if block.vspace then -- (vertical space: an empty paragraph of that height, its line all of it)
     return "\\vspace{" .. block.vspace .. "}"
@@ -591,6 +591,29 @@ end
 
 local math_at, enclosed, link_at -- (below)
 
+-- A citation at `pos` ("[see @doe2019, p. 3; @roe2018]", pandoc's: see cite.lua): its items and
+-- where it ends; nil when it isn't one (a link "[...](...)", words in a span "[...]{...}").
+function M.cite_at(line, pos)
+  local p = pos + 1
+  while p <= #line do
+    local c = line:sub(p, p)
+    if c == "\\" then
+      p = p + 2
+    elseif c == "[" or c == "\n" then
+      return nil
+    elseif c == "]" then
+      local nx = line:sub(p + 1, p + 1)
+      if nx == "(" or nx == "{" or not line:sub(pos + 1, p - 1):find("@", 1, true) then
+        return nil
+      end
+      local items = require("neoffice.cite").parse(line:sub(pos + 1, p - 1))
+      return items, items and p + 1 or nil
+    else
+      p = p + 1
+    end
+  end
+end
+
 -- Where the image, equation, footnote, field or link at `p` ends (its "|" don't separate cells).
 local function skip(line, p)
   local c = line:sub(p, p)
@@ -1015,6 +1038,8 @@ function M.render(spans, block, strict)
       token = (s.math.display and "$$" or "$") .. tex .. (s.math.display and "$$" or "$")
     elseif s.footnote then
       token = "^[" .. escape(s.footnote.text:gsub("\n", " "), false, block.cell) .. "]"
+    elseif s.cite then
+      token = require("neoffice.cite").render(s.cite.items)
     elseif s.field then
       token = "⟦" .. escape(s.field.text:gsub("\n", " "), false, block.cell) .. "⟧"
     elseif s.line_break then
@@ -1513,6 +1538,9 @@ function M.parse(line)
       cur[flag], pos = true, pos + 2
     elseif c == "}" and #braces > 0 then
       cur[table.remove(braces)], pos = false, pos + 1
+    elseif c == "[" and not cur.link and M.cite_at(line, pos) then -- (a citation: one thing, as a field)
+      local items, after = M.cite_at(line, pos)
+      pos = token("cite", { items = items }, after)
     elseif c == "[" and not cur.link and not span_close and find_span(pos) then
       local close, inside, after = find_span(pos)
       local attrs, bad = M.span_attrs(inside)

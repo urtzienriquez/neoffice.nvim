@@ -620,7 +620,7 @@ local function read_para(ctx, p)
             break
           end
         end
-        add({ object = group, visible = true, field = { text = plain(group) } })
+        add({ object = group, visible = true, field = { text = plain(group), code = xml.attr(el, "text:name") } })
         after_space = false
       elseif el.text then -- ODF collapses whitespace, also across elements; real spaces are <text:s/>
         local s = el.text:gsub("%s+", " ")
@@ -904,8 +904,20 @@ function M.load(path)
       title_of[el], title_of[before] = before, true
     end
   end
+  local seen_bibl = {}
   for _, p in ipairs(xml.collect(body, vim.tbl_extend("force", {}, PARA, INDEX), { ["text:tracked-changes"] = true })) do
     if title_of[p] == true then -- (shown with its table of contents, below)
+      goto next_para
+    end
+    local section = p.parent -- (Zotero's bibliography, a section: one line, kept as it is; its first paragraph stands for it)
+    while section and not (section.tag == "text:section" and (xml.attr(section, "text:name") or ""):match("^ZOTERO_BIBL")) do
+      section = section.parent
+    end
+    if section then
+      if not seen_bibl[section] then
+        seen_bibl[section] = true
+        paras[#paras + 1] = { node = section, block = { toc = "bibliography" }, spans = {}, toc = { kind = "bibliography", node = section, nodes = { section } } }
+      end
       goto next_para
     end
     if INDEX[p.tag] then -- (a table of contents...: one line, kept as it is; see M.index_kind)
@@ -2777,6 +2789,138 @@ function M.set_header_footer(ctx, which, spec)
   end
   ctx.dirty[STYLES] = true
 end
+
+-- ── Citations (Zotero's, from .bib files: see cite.lua) ─────────────────────
+
+-- (LibreOffice's plugin: a citation is a reference mark named "ZOTERO_ITEM CSL_CITATION {json}
+-- RND...", the bibliography a section named "ZOTERO_BIBL {...} CSL_BIBLIOGRAPHY RND...")
+local BIBL_CODE = 'ZOTERO_BIBL {"uncited":[],"omitted":[],"custom":[]} CSL_BIBLIOGRAPHY'
+local function cite_nodes(ctx, pieces) -- (formatted text: plain, or in spans of automatic styles)
+  local out = {}
+  for _, piece in ipairs(pieces) do
+    local f = piece.flags or {}
+    local holder = { children = {} }
+    put_text(holder, piece.text)
+    local style = (f.b or f.i or f.u or f.s or f.sup or f.sub) and style_for(ctx, { b = f.b, i = f.i, u = f.u, s = f.s, sup = f.sup, sub = f.sub })
+    if type(style) == "string" then
+      out[#out + 1] = xml.elem("text:span", { { "text:style-name", style } }, holder.children)
+    else
+      vim.list_extend(out, holder.children)
+    end
+  end
+  return out
+end
+function M.new_citation(ctx, json)
+  local name = "ZOTERO_ITEM CSL_CITATION " .. json .. " RND" .. require("neoffice.cite").random_id(10)
+  local group = { children = {} }
+  xml.append(group, xml.elem("text:reference-mark-start", { { "text:name", name } }))
+  xml.append(group, { text = "[…]" })
+  xml.append(group, xml.elem("text:reference-mark-end", { { "text:name", name } }))
+  return group
+end
+function M.new_bibliography(ctx)
+  local name = BIBL_CODE .. " RND" .. require("neoffice.cite").random_id(10)
+  local style = style_named(ctx, "paragraph", "Bibliography_20_1") and "Bibliography_20_1" or nil
+  return xml.elem("text:section", { { "text:name", name } }, { xml.elem("text:p", style and { { "text:style-name", style } } or {}) })
+end
+function M.citations(ctx)
+  local cite = require("neoffice.cite")
+  local out = {}
+  local function walk(el)
+    for k, c in ipairs(el.children or {}) do
+      if c.tag == "text:reference-mark-start" then
+        local name = xml.attr(c, "text:name") or ""
+        local kind, data = cite.parse_code(name)
+        local stop
+        for j = k + 1, #el.children do
+          local e = el.children[j]
+          if e.tag == "text:reference-mark-end" and xml.attr(e, "text:name") == name then
+            stop = e
+            break
+          end
+        end
+        if kind == "item" and stop then
+          out[#out + 1] = { kind = "item", data = data, set = function(json, pieces)
+            local rnd = name:match("( RND%w+)$") or (" RND" .. cite.random_id(10))
+            local new = "ZOTERO_ITEM CSL_CITATION " .. json .. rnd
+            local from, to = xml.index(c), xml.index(stop)
+            for _ = from + 1, to - 1 do
+              table.remove(el.children, from + 1)
+            end
+            for j, node in ipairs(cite_nodes(ctx, pieces)) do
+              xml.append(el, node, from + j)
+            end
+            xml.set_attr(c, "text:name", new)
+            xml.set_attr(stop, "text:name", new)
+            name = new
+            ctx.dirty[M.MAIN] = true
+          end, group = function() -- (its marks and text as they now are: a copy, as a field object's)
+            local group = { children = {} }
+            for j = xml.index(c), xml.index(stop) do
+              xml.append(group, xml.copy(el.children[j]))
+            end
+            return group
+          end, code_now_of = function() return name end }
+        end
+      elseif c.tag == "text:section" and (xml.attr(c, "text:name") or ""):match("^ZOTERO_BIBL") then
+        local rec = { kind = "bibl" }
+        function rec.set(entries)
+          local first = vim.iter(c.children):find(function(e) return e.tag == "text:p" end)
+          local style = first and xml.attr(first, "text:style-name")
+          c.children = {}
+          rec.nodes = { c }
+          for _, entry in ipairs(entries) do
+            xml.append(c, xml.elem("text:p", style and { { "text:style-name", style } } or {}, cite_nodes(ctx, entry)))
+          end
+          if #entries == 0 then
+            xml.append(c, xml.elem("text:p", style and { { "text:style-name", style } } or {}))
+          end
+          ctx.dirty[M.MAIN] = true
+        end
+        out[#out + 1] = rec
+      elseif c.tag and c.tag ~= "text:tracked-changes" and c.tag ~= "office:annotation" then
+        walk(c)
+      end
+    end
+  end
+  walk(xml.find(ctx.root, "office:text") or {})
+  return out
+end
+-- Zotero's preferences for the document (see cite.prefs), in its user-defined properties
+-- (meta.xml) as LibreOffice's plugin keeps them: ZOTERO_PREF_1, _2...
+local function meta_doc(ctx)
+  if ctx.meta_doc == nil then
+    local text = zip.read(ctx.path, "meta.xml")
+    ctx.meta_doc = text and xml.parse(text) or false
+  end
+  return ctx.meta_doc or nil
+end
+function M.zotero_prefs(ctx)
+  local doc = meta_doc(ctx)
+  local parts = {}
+  for _, el in ipairs(doc and xml.collect(doc, { ["meta:user-defined"] = true }) or {}) do
+    local n = (xml.attr(el, "meta:name") or ""):match("^ZOTERO_PREF_(%d+)$")
+    if n then
+      parts[tonumber(n)] = xml.text(el)
+    end
+  end
+  return #parts > 0 and table.concat(parts) or nil
+end
+function M.set_zotero_prefs(ctx, data)
+  local doc = meta_doc(ctx)
+  local meta = doc and xml.find(doc, "office:meta")
+  assert(meta, "the document has no meta.xml to keep Zotero's preferences in")
+  for _, el in ipairs(vim.list_slice(meta.children)) do
+    if el.tag == "meta:user-defined" and (xml.attr(el, "meta:name") or ""):match("^ZOTERO_PREF_%d+$") then
+      xml.remove(el)
+    end
+  end
+  for k = 1, math.ceil(#data / 255) do
+    xml.append(meta, xml.elem("meta:user-defined", { { "meta:name", "ZOTERO_PREF_" .. k } }, { { text = data:sub((k - 1) * 255 + 1, k * 255) } }))
+  end
+  ctx.files["meta.xml"] = xml.serialize(doc)
+end
+M.ZOTERO_FIELD_TYPE = "ReferenceMark"
 
 -- An element's style, naming this master page (nil: none; "" over a named style that names one).
 local function set_master(ctx, el, name)

@@ -1,0 +1,412 @@
+-- Citations from .bib files, as Zotero's Word and LibreOffice plugins write them: `[@smith2020]`,
+-- `[see @doe2019, p. 3; -@roe2018]` in the buffer (pandoc's syntax, as in R Markdown); in the file, a
+-- Zotero citation (its code: "ITEM CSL_CITATION {json}", the CSL JSON of each item from the .bib, so
+-- that a collaborator's Zotero refreshes it) showing the text pandoc's citeproc formats in the
+-- document's style, all its citations together (numbers, "2020a"...), and its bibliography. Zotero
+-- itself isn't needed: it organizes the library, Better BibTeX exports the .bib.
+local M = {}
+
+M.SCHEMA = "https://github.com/citation-style-language/schema/raw/master/csl-citation.json"
+
+-- ── The buffer's syntax ──────────────────────────────────────────────────────
+
+-- A key (pandoc's): letters, digits, "_", and punctuation inside it, not at its end.
+local KEY = "[%w_][%w_:%.#%$%%&%-%+%?<>~/]*"
+
+-- The items of a citation's brackets (what is between "[" and "]"): { { key, prefix, suffix,
+-- suppress } } (prefix: "see"; suffix: ", p. 3"; suppress: "-@key", the author not said), or nil
+-- if a part has no key (then it isn't a citation: "[a link]", "[see above]").
+function M.parse(inside)
+  local items = {}
+  for part in (inside .. ";"):gmatch("([^;]*);") do
+    local pre, minus, key, suf = part:match("^(.-)(%-?)@(" .. KEY .. ")(.*)$")
+    if not key or pre:find("@", 1, true) then
+      return nil
+    end
+    while key:match("[:%.#%$%%&%-%+%?<>~/]$") do -- (its last character: punctuation after it)
+      suf, key = key:sub(-1) .. suf, key:sub(1, -2)
+    end
+    if pre ~= "" and not pre:match("%s$") then -- (the @ starts a word: "x@y.org" is an address)
+      return nil
+    end
+    items[#items + 1] = { key = key, prefix = vim.trim(pre), suffix = (suf:gsub("%s+$", "")), suppress = minus == "-" or nil }
+  end
+  return #items > 0 and items or nil
+end
+
+function M.render(items)
+  local parts = {}
+  for _, it in ipairs(items) do
+    parts[#parts + 1] = (it.prefix ~= "" and it.prefix .. " " or "") .. (it.suppress and "-" or "") .. "@" .. it.key .. (it.suffix or "")
+  end
+  return "[" .. table.concat(parts, "; ") .. "]"
+end
+
+-- ── Zotero's code ───────────────────────────────────────────────────────────
+
+local LABELS = { -- (a locator's label, as written: CSL's)
+  ["p."] = "page", ["pp."] = "page", p = "page", pp = "page", page = "page", pages = "page",
+  ["ch."] = "chapter", ["chap."] = "chapter", chapter = "chapter", ["sec."] = "section", section = "section",
+  ["fig."] = "figure", figure = "figure", ["vol."] = "volume", volume = "volume", ["n."] = "note", note = "note",
+}
+local SHORT = { page = "p.", chapter = "chap.", section = "sec.", figure = "fig.", volume = "vol.", note = "n." }
+
+local function random_id(n)
+  local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+  local bytes = vim.uv.random(n) or tostring(vim.uv.hrtime()):rep(2)
+  local out = {}
+  for k = 1, n do
+    local b = bytes:byte(k) or k
+    out[k] = chars:sub(b % #chars + 1, b % #chars + 1)
+  end
+  return table.concat(out)
+end
+M.random_id = random_id
+
+-- A citation's code (its JSON, a string): `items` (see M.parse), `refs` (key -> CSL JSON item),
+-- `text` what it shows; `old` the JSON it had (its id and its items' links kept).
+function M.code(items, refs, text, old)
+  local before = {}
+  for _, it in ipairs(old and old.citationItems or {}) do
+    local data = it.itemData or {}
+    before[data["citation-key"] or data.id or ""] = it
+  end
+  local out = {
+    citationID = old and old.citationID or random_id(8),
+    properties = { formattedCitation = text or "", plainCitation = text or "", noteIndex = 0 },
+    citationItems = {},
+    schema = M.SCHEMA,
+  }
+  for _, it in ipairs(items) do
+    local data = vim.deepcopy(refs[it.key] or {})
+    data.id, data["citation-key"] = it.key, it.key
+    local entry = { id = it.key, uris = before[it.key] and before[it.key].uris or nil, itemData = data }
+    if before[it.key] and type(before[it.key].id) == "number" then -- (one of the library: as Zotero linked it)
+      entry.id = before[it.key].id
+    end
+    if it.prefix ~= "" then
+      entry.prefix = it.prefix
+    end
+    local label, locator = (it.suffix or ""):match("^,?%s*(%a+%.?)%s+(.-)%s*$")
+    if label and LABELS[label:lower()] and locator ~= "" then
+      entry.label, entry.locator = LABELS[label:lower()], locator
+    elseif (it.suffix or "") ~= "" then
+      entry.suffix = it.suffix
+    end
+    entry["suppress-author"] = it.suppress or nil
+    out.citationItems[#out.citationItems + 1] = entry
+  end
+  return vim.json.encode(out), out
+end
+
+-- A Zotero field's code ("ADDIN ZOTERO_ITEM CSL_CITATION {...}", "ZOTERO_ITEM CSL_CITATION {...}
+-- RNDabc", "ZOTERO_BIBL {...} CSL_BIBLIOGRAPHY"...): "item" and its JSON, "bibl", or nil.
+function M.parse_code(code)
+  code = vim.trim(code or ""):gsub("^ADDIN%s+", "")
+  if code:match("^ZOTERO_BIBL") then
+    return "bibl"
+  end
+  local json = code:match("^ZOTERO_ITEM%s+CSL_CITATION%s+(%b{})")
+  local ok, data = pcall(vim.json.decode, json or "")
+  if ok and type(data) == "table" and type(data.citationItems) == "table" then
+    return "item", data
+  end
+end
+
+-- The items of a Zotero citation as the buffer shows them, each by the key of the .bib entry it
+-- is (`entries`: see M.entries); nil if one isn't any.
+function M.items_of(data, entries)
+  local items = {}
+  for _, it in ipairs(data.citationItems or {}) do
+    local key = M.key_of(it.itemData or {}, entries)
+    if not key then
+      return nil
+    end
+    local suffix = it.suffix and ((it.suffix:match("^[,;%s]") and "" or " ") .. it.suffix) or ""
+    if it.locator and it.locator ~= "" then
+      suffix = ", " .. (SHORT[it.label or "page"] or (it.label or "p.")) .. " " .. it.locator .. suffix
+    end
+    items[#items + 1] = { key = key, prefix = it.prefix or "", suffix = suffix, suppress = it["suppress-author"] or nil }
+  end
+  return #items > 0 and items or nil
+end
+
+local function norm(s)
+  return type(s) == "string" and s:lower():gsub("[%s%p]+", " "):gsub("^ ", ""):gsub(" $", "") or nil
+end
+local function year_of(data)
+  local parts = data.issued and data.issued["date-parts"]
+  return parts and parts[1] and parts[1][1] and tostring(parts[1][1]) or nil
+end
+-- The key of the .bib entry a CSL JSON item is: its citation key; else the entry of its DOI, or of
+-- its title and year.
+function M.key_of(data, entries)
+  local key = data["citation-key"] or (type(data.id) == "string" and data.id or nil)
+  if key and entries.by_key[key] then
+    return key
+  end
+  if data.DOI and entries.by_doi[data.DOI:lower()] then
+    return entries.by_doi[data.DOI:lower()]
+  end
+  local title = norm(data.title)
+  return title and entries.by_title[title .. "|" .. (year_of(data) or "")] or nil
+end
+
+-- The items of a Zotero citation that isn't of entries of the .bib files: by its own data (Zotero's,
+-- kept in it), under keys of their own added to `refs` (to format it with the others).
+function M.embedded_items(data, refs)
+  local items = {}
+  for _, it in ipairs(data.citationItems or {}) do
+    local n = 1
+    while refs["neofficeref" .. n] do
+      n = n + 1
+    end
+    local key = "neofficeref" .. n
+    refs[key] = vim.deepcopy(it.itemData or { type = "document", title = "?" })
+    local suffix = it.suffix and ((it.suffix:match("^[,;%s]") and "" or " ") .. it.suffix) or ""
+    if it.locator and it.locator ~= "" then
+      suffix = ", " .. (SHORT[it.label or "page"] or (it.label or "p.")) .. " " .. it.locator .. suffix
+    end
+    items[#items + 1] = { key = key, prefix = it.prefix or "", suffix = suffix, suppress = it["suppress-author"] or nil }
+  end
+  return items
+end
+
+-- What a document's citations are (to tell whether they changed since it was written): each one's
+-- items, the bibliography, the style.
+function M.signature(fields, style)
+  local out = { style or "" }
+  for _, f in ipairs(fields) do
+    if f.kind == "bibl" then
+      out[#out + 1] = "BIBL"
+    else
+      local items = {}
+      for _, it in ipairs(f.data.citationItems or {}) do
+        local d = it.itemData or {}
+        items[#items + 1] = table.concat({ tostring(d["citation-key"] or d.id or (it.uris or {})[1] or it.id), it.locator or "", it.label or "",
+          it.prefix or "", it.suffix or "", tostring(it["suppress-author"] or "") }, "|")
+      end
+      out[#out + 1] = table.concat(items, ";")
+    end
+  end
+  return table.concat(out, "\n")
+end
+
+-- ── The .bib files ──────────────────────────────────────────────────────────
+
+-- The .bib files of a document: those setup() names (citations.bib_files), citeref's if it has any,
+-- and those beside the document (first: its own entries over the library's).
+function M.bib_files(doc_path)
+  local out, seen = {}, {}
+  local function add(file)
+    file = vim.fs.normalize(file)
+    if not seen[file] and vim.uv.fs_stat(file) then
+      seen[file], out[#out + 1] = true, file
+    end
+  end
+  for _, f in ipairs(vim.fn.glob(vim.fs.dirname(doc_path) .. "/*.bib", true, true)) do
+    add(f)
+  end
+  local cfg = require("neoffice").config.citations or {}
+  local files = cfg.bib_files
+  if files == nil then -- (citeref's, if set up)
+    local ok, citeref = pcall(require, "citeref.config")
+    local cfg_ok, c = false, nil
+    if ok and type(citeref) == "table" and type(citeref.get) == "function" then
+      cfg_ok, c = pcall(citeref.get)
+    end
+    files = cfg_ok and type(c) == "table" and c.bib_files or nil
+  end
+  for _, f in ipairs(type(files) == "string" and { files } or files or {}) do
+    add(f)
+  end
+  return out
+end
+
+local bib_cache = {} -- file -> { mtime, size, items }
+local function read_bib(file)
+  local stat = vim.uv.fs_stat(file)
+  local c = bib_cache[file]
+  if c and stat and c.mtime == stat.mtime.sec and c.size == stat.size then
+    return c.items
+  end
+  local r = vim.system({ "pandoc", "--sandbox", "-f", "bibtex", "-t", "csljson", file }):wait()
+  assert(r.code == 0, ("pandoc couldn't read %s: %s"):format(file, vim.trim(r.stderr or "")))
+  local items = vim.json.decode(r.stdout ~= "" and r.stdout or "[]")
+  bib_cache[file] = { mtime = stat and stat.mtime.sec, size = stat and stat.size, items = items }
+  return items
+end
+
+-- The entries of these .bib files: { by_key = key -> CSL JSON item, by_doi, by_title }.
+function M.entries(files)
+  local out = { by_key = {}, by_doi = {}, by_title = {} }
+  for _, file in ipairs(files) do
+    for _, item in ipairs(read_bib(file)) do
+      local key = item.id
+      if key and not out.by_key[key] then
+        out.by_key[key] = item
+        if item.DOI then
+          out.by_doi[item.DOI:lower()] = out.by_doi[item.DOI:lower()] or key
+        end
+        local title = norm(item.title)
+        if title then
+          local k = title .. "|" .. (year_of(item) or "")
+          out.by_title[k] = out.by_title[k] or key
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- ── Styles ──────────────────────────────────────────────────────────────────
+
+-- The CSL file of a style ("nature", "http://www.zotero.org/styles/nature", or a path): Zotero's
+-- styles folder's, or citations.styles's; nil if none (pandoc's own: Chicago author-date).
+function M.style_file(style)
+  if not style or style == "" then
+    return nil
+  end
+  if style:match("%.csl$") and vim.uv.fs_stat(vim.fs.normalize(style)) then
+    return vim.fs.normalize(style)
+  end
+  local name = style:match("styles/([^/?#]+)$") or style
+  local cfg = require("neoffice").config.citations or {}
+  local dirs = vim.list_extend({ cfg.styles }, { "~/Zotero/styles" })
+  for _, dir in ipairs(vim.fn.glob("~/.zotero/zotero/*/zotero/styles", true, true)) do
+    dirs[#dirs + 1] = dir
+  end
+  for _, dir in pairs(dirs) do
+    local file = vim.fs.normalize(dir .. "/" .. name .. ".csl")
+    if vim.uv.fs_stat(file) then
+      return file
+    end
+  end
+end
+
+-- Zotero's document preferences (Word's and LibreOffice's ZOTERO_PREF_n): the style's id.
+function M.style_of_prefs(data)
+  return data and data:match('<style[^>]-id="([^"]+)"')
+end
+function M.prefs(style, field_type)
+  local id = style and (style:match("^https?://") and style or "http://www.zotero.org/styles/" .. (style:match("([^/]+)%.csl$") or style)) or "http://www.zotero.org/styles/chicago-author-date"
+  return ('<data data-version="3" zotero-version="7.0"><session id="%s"/><style id="%s" locale="en-US" hasBibliography="1" bibliographyStyleHasBeenSet="1"/>'
+    .. '<prefs><pref name="fieldType" value="%s"/><pref name="automaticJournalAbbreviations" value="true"/></prefs></data>'):format(random_id(8), vim.fn.escape(id, '"'), field_type)
+end
+
+-- ── Formatting (pandoc's citeproc) ─────────────────────────────────────────
+
+-- Formatted text (pandoc's inlines) as neoffice's pieces: { { text, i, b, u, s, sup, sub } }.
+local skip_space = false
+local function pieces_of(inlines, flags, out)
+  out = out or {}
+  flags = flags or {}
+  local function text(s)
+    local last = out[#out]
+    if last and vim.deep_equal(last.flags, flags) then
+      last.text = last.text .. s
+    else
+      out[#out + 1] = { text = s, flags = flags }
+    end
+  end
+  local WRAP = { Emph = "i", Strong = "b", Underline = "u", Strikeout = "s", Superscript = "sup", Subscript = "sub" }
+  for _, el in ipairs(inlines) do
+    local t, c = el.t, el.c
+    if skip_space and (t == "Space" or t == "SoftBreak") then -- (none after that tab)
+      t = nil
+    end
+    skip_space = false
+    if t == nil then
+    elseif t == "Str" then
+      text(c)
+    elseif t == "Space" or t == "SoftBreak" or t == "LineBreak" then
+      text(" ")
+    elseif WRAP[t] then
+      pieces_of(c, vim.tbl_extend("force", flags, { [WRAP[t]] = true }), out)
+    elseif t == "SmallCaps" then
+      pieces_of(c, flags, out)
+    elseif t == "Quoted" then
+      local q = c[1].t == "SingleQuote" and { "‘", "’" } or { "“", "”" }
+      text(q[1])
+      pieces_of(c[2], flags, out)
+      text(q[2])
+    elseif t == "Span" then
+      local classes = c[1][2] or {}
+      if vim.tbl_contains(classes, "csl-right-inline") and #out > 0 then -- (a number, then the entry: a tab between)
+        out[#out].text = out[#out].text:gsub("%s+$", "")
+        text("\t")
+        skip_space = true
+      end
+      pieces_of(c[2], flags, out)
+    elseif t == "Link" or t == "Cite" then
+      pieces_of(c[t == "Link" and 2 or 2], flags, out)
+    elseif t == "Code" or t == "Math" or t == "RawInline" then
+      text(c[2])
+    elseif t == "Note" then
+      error("a style that puts citations in footnotes isn't supported yet: choose an author-date or numbered one")
+    end
+  end
+  return out
+end
+M.pieces_of = pieces_of
+
+local function plain(pieces)
+  return table.concat(vim.tbl_map(function(p) return p.text end, pieces))
+end
+M.plain = plain
+
+-- The text of each citation (`cits`: { { items } }, in the document's order) and of the
+-- bibliography (`bib`: wanted), as pandoc's citeproc makes them from `refs` (key -> CSL JSON item)
+-- in the style of `csl` (a file; nil: pandoc's own): { texts = { pieces }, bibliography = { pieces } }.
+function M.format(cits, refs, csl, bib)
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local list = {}
+  for key, item in pairs(refs) do
+    local copy = vim.deepcopy(item)
+    copy.id = key
+    list[#list + 1] = copy
+  end
+  local md = {}
+  for _, c in ipairs(cits) do
+    md[#md + 1] = M.render(c.items)
+  end
+  if bib then
+    md[#md + 1] = "::: {#refs}\n:::"
+  end
+  vim.fn.writefile({ vim.json.encode(list) }, dir .. "/refs.json")
+  vim.fn.writefile(vim.split(table.concat(md, "\n\n"), "\n"), dir .. "/in.md")
+  local cmd = { "pandoc", "--sandbox", "-f", "markdown", "-t", "json", "--citeproc", "--bibliography=" .. dir .. "/refs.json" }
+  if csl then
+    cmd[#cmd + 1] = "--csl=" .. csl
+  end
+  cmd[#cmd + 1] = dir .. "/in.md"
+  local r = vim.system(cmd):wait()
+  vim.fn.delete(dir, "rf")
+  assert(r.code == 0, "pandoc couldn't format the citations: " .. vim.trim(r.stderr or ""))
+  local doc = vim.json.decode(r.stdout)
+  local out = { texts = {}, bibliography = {} }
+  for _, block in ipairs(doc.blocks) do
+    if block.t == "Para" and #out.texts < #cits then
+      local cite = block.c[1]
+      assert(cite and (cite.t == "Cite" or cite.t == "Note"), "pandoc didn't read a citation as one: " .. md[#out.texts + 1])
+      out.texts[#out.texts + 1] = pieces_of(block.c)
+    elseif block.t == "Div" and block.c[1][1] == "refs" then
+      for _, entry in ipairs(block.c[2]) do
+        if entry.t == "Div" then
+          local inlines = {}
+          for _, b in ipairs(entry.c[2]) do
+            if b.t == "Para" or b.t == "Plain" then
+              vim.list_extend(inlines, b.c)
+            end
+          end
+          out.bibliography[#out.bibliography + 1] = pieces_of(inlines)
+        end
+      end
+    end
+  end
+  assert(#out.texts == #cits, "pandoc didn't format every citation")
+  return out
+end
+
+return M
