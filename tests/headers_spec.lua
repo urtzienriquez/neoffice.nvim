@@ -414,3 +414,42 @@ describe("\\page", function()
     assert.truthy(vim.tbl_contains(H.lines(), "Page \\page here, not \\page."), table.concat(H.lines(), "\n"))
   end)
 end)
+
+describe("the top's highlighting, whatever a header's or footer's line says", function()
+  before_each(function()
+    neo.config.page, neo.config.styles = true, true
+  end)
+  after_each(function()
+    neo.config.page, neo.config.styles = false, false
+  end)
+
+  it("isn't spoilt by what YAML would read as an error (⟦kept: ...⟧, **bold**, [words]{...})", function()
+    H.open(H.copy("rich.docx"))
+    local buf = api.nvim_get_current_buf()
+    api.nvim_buf_set_lines(0, 2, 2, false, { "header: ⟦kept: 2 images⟧", "footer: **Draft** [x]{color = red} \\page" })
+    api.nvim_exec_autocmds("TextChanged", { buffer = buf }) -- (as typed: decorated again)
+    -- (no YAML tree-sitter over the top as one document: neoffice's, line by line)
+    vim.treesitter.get_parser(buf):parse(true)
+    assert.is_nil(vim.treesitter.get_parser(buf):children().yaml)
+    local function groups(row)
+      local out = {}
+      for _, m in ipairs(api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, -1 }, { details = true })) do
+        if m[4].hl_group then
+          out[#out + 1] = m[4].hl_group .. ":" .. H.lines()[row + 1]:sub(m[3] + 1, m[4].end_col)
+        end
+      end
+      return table.concat(out, " ")
+    end
+    local lines = H.lines()
+    local kept = vim.fn.index(lines, "header: ⟦kept: 2 images⟧")
+    assert.truthy(kept >= 0, table.concat(lines, "\n"))
+    -- (a line it doesn't show, but keeps: it says so)
+    assert.truthy(groups(kept):find("NeofficeMark:⟦kept: 2 images⟧", 1, true), groups(kept))
+    local footer = vim.fn.index(lines, "footer: **Draft** [x]{color = red} \\page")
+    assert.truthy(groups(footer):find("@string.yaml:**Draft** [x]{color = red} \\page", 1, true), groups(footer))
+    assert.truthy(groups(footer):find("neofficeBreak:\\page", 1, true), groups(footer))
+    -- (the styles after them: highlighted as before, their names as YAML's keys)
+    local style = vim.fn.index(lines, "styles:") + 1
+    assert.truthy(groups(style):find("Normal", 1, true), groups(style))
+  end)
+end)

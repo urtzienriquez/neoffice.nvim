@@ -50,6 +50,8 @@ else in the file stays exactly as it was.
 - Comments: add, reply, resolve and delete, in a side panel.
 - Tracked changes: shown by author, accepted or rejected (at the cursor, in a selection, all, or
   someone's), and your own edits tracked. Undo works.
+- A document whose author restricted its editing (Word's "Restrict editing": read only, comments
+  only, tracked changes only) is kept to it, as Word keeps you.
 - A built-in language server (`neoffice_ls`): headings as symbols (`gO`, pickers, outlines),
   formatting (tables aligned, with conform.nvim's `lsp_format = "fallback"`), completion of
   table options and highlight colours, sections as folds,

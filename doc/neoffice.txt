@@ -799,6 +799,24 @@ back: inserted text goes, deleted text stays. Either acts on
 |u| and |CTRL-R| undo and redo reviews and tracked edits, with their changes.
 
 Tracking your edits ~
+                                                     *neoffice-protection*
+Restricted editing ~
+A document whose author restricted its editing (Word's "Restrict editing",
+switched on; LibreOffice's "open read-only", or its changes recorded under a
+password) is kept to it, as Word and LibreOffice keep you, and opening it says
+so:
+
+  no changes (read only)   it can't be edited or written
+  filling in forms         the same: neoffice doesn't fill in form fields
+  comments                 its text can't be changed; comments are added,
+                           replied to... and written with :w
+  tracked changes          every edit is tracked: tracking stays on, and no
+                           change can be accepted or rejected
+
+A restriction saved in a document but switched off (as official templates
+often have) is no matter: it is edited as any. To edit a restricted document
+of your own, stop the protection in Word or LibreOffice.
+
                                                        *neoffice-tracking*
 With tracking on (`:Neoffice track`), what you type is a tracked insertion and
 what you delete stays in the text as a tracked deletion, under your `author`

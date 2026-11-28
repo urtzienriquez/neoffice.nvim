@@ -474,7 +474,7 @@ describe("writing the file", function()
     settings = settings:gsub("(<w:settings[^>]*>)", '%1<w:documentProtection w:edit="forms" w:enforcement="1"/>', 1)
     zip.write(path, { ["word/settings.xml"] = settings })
     said = notes(function() H.open(path) end)
-    assert.truthy(said:find("protected in Word", 1, true), said)
+    assert.truthy(said:find("its author restricted editing", 1, true), said)
   end)
 end)
 

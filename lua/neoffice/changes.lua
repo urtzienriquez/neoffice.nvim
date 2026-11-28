@@ -738,6 +738,9 @@ function M.track(arg)
   if not doc then
     return vim.notify("neoffice: Not a document buffer", vim.log.levels.WARN)
   end
+  if doc.protection == "tracked" and not (arg == "on" or (arg ~= "off" and not doc.tracking)) then
+    return vim.notify("neoffice: " .. neo().PROTECTION.tracked, vim.log.levels.WARN)
+  end
   doc.tracking = arg == "on" or (arg ~= "off" and not doc.tracking)
   M.snapshot(buf)
   vim.notify("neoffice: Tracking changes " .. (doc.tracking and "on" or "off"))
@@ -930,6 +933,8 @@ function M.resolve(action, all, use_marks, author)
   local buf = api.nvim_get_current_buf()
   if not neo().docs[buf] then
     return vim.notify("neoffice: Not a document buffer", vim.log.levels.WARN)
+  elseif neo().docs[buf].protection then -- (its author restricted editing: none decided here, as in Word)
+    return vim.notify("neoffice: " .. neo().PROTECTION[neo().docs[buf].protection], vim.log.levels.WARN)
   end
   local selection = not all and neo().selection(use_marks)
   -- what to review: all, the selection (a block: each line's part of it), or what is at the cursor

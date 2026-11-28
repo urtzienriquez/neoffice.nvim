@@ -1274,7 +1274,11 @@ function M.languages()
     ts.language.add("neoffice", { path = md, symbol_name = "markdown" })
     ts.language.add("neoffice_inline", { path = inline, symbol_name = "markdown_inline" })
     ts.query.set("neoffice", "highlights", read("markdown", "highlights"))
-    ts.query.set("neoffice", "injections", (read("markdown", "injections"):gsub('"markdown_inline"', '"neoffice_inline"')))
+    -- (not the top as one YAML document: neoffice highlights its lines itself, each alone, see
+    -- yaml_line; as one, a header's "⟦kept: 2 images⟧" or "**Draft**" is an error that spoils the rest)
+    local injections = read("markdown", "injections"):gsub('"markdown_inline"', '"neoffice_inline"')
+    injections = injections:gsub("%(%(minus_metadata%) @injection%.content.-%)%)\n?", "")
+    ts.query.set("neoffice", "injections", injections)
     local marks = read("markdown_inline", "highlights")
     for _, capture in ipairs({ "%(emphasis%)%s*@markup%.italic", "%(strong_emphasis%)%s*@markup%.strong", "%(strikethrough%)%s*@markup%.strikethrough" }) do
       marks = marks:gsub(capture, "")
@@ -1878,10 +1882,45 @@ local function warn_elsewhere(path, doing)
   end
 end
 
+-- The editing its author restricted it to, switched on (Word's "Restrict editing"; LibreOffice's
+-- "open read-only", its changes recorded under a password): "readonly", "forms" (only its form's
+-- fields, which neoffice doesn't edit: read only too), "comments" (comments only), "tracked" (every
+-- edit tracked, none accepted or rejected); nil: none. Kept to, as Word and LibreOffice keep you.
+M.PROTECTION = {
+  readonly = "it is read only (its author restricted editing): it can't be changed here",
+  forms = "only its form's fields can be filled in (its author restricted editing), which neoffice doesn't do: it is read only here",
+  comments = "only comments can be added (its author restricted editing): its text can't be changed",
+  tracked = "every edit is tracked (its author restricted editing): tracking stays on, and changes can't be accepted or rejected",
+}
+local function protection_of(base)
+  local entries = zip.list(base) or {}
+  if entries["word/settings.xml"] then
+    local protection = (zip.read(base, "word/settings.xml") or ""):match("<w:documentProtection[^>]*>")
+    if protection and protection:find('w:enforcement="[1tTo]') then -- ("1", "true", "on")
+      local kind = protection:match('w:edit="(%w+)"')
+      return ({ readOnly = "readonly", forms = "forms", comments = "comments", trackedChanges = "tracked" })[kind or ""]
+    end
+  elseif entries["settings.xml"] then
+    local settings = zip.read(base, "settings.xml") or ""
+    local function item(name) -- (a setting's value)
+      return settings:match('<config:config%-item config:name="' .. name .. '"[^>]*>([^<]*)</config:config%-item>')
+    end
+    if item("LoadReadonly") == "true" then
+      return "readonly"
+    end
+    local key = item("RedlineProtectionKey")
+    local content = zip.read(base, "content.xml") or ""
+    local tracked = content:match("<text:tracked%-changes[^>]*>") or content:match("<text:tracked%-changes[^>]*/>")
+    if key and vim.trim(key) ~= "" and tracked and not tracked:find('text:track-changes="false"', 1, true) then
+      return "tracked"
+    end
+  end
+end
+
 -- What opening should tell, for a document neoffice edits but can't keep as it is in every way: a
--- signed one (a change saved makes its signature invalid), one protected in Word (neoffice doesn't
--- keep you to the parts it lets you edit: Word may flag changes elsewhere).
-local function warn_kept(base, path)
+-- signed one (a change saved makes its signature invalid); one its author restricted (see
+-- protection_of).
+local function warn_kept(base, path, protection)
   local entries = zip.list(base) or {}
   local signed = false
   for name in pairs(entries) do
@@ -1891,11 +1930,8 @@ local function warn_kept(base, path)
   if signed then
     said[#said + 1] = "it is digitally signed: a change you save makes its signature invalid"
   end
-  local settings = entries["word/settings.xml"] and zip.read(base, "word/settings.xml") or ""
-  local protection = settings:match("<w:documentProtection[^>]*>")
-  if protection and protection:find('w:enforcement="[1tTo]') then -- ("1", "true", "on")
-    local kind = protection:match('w:edit="(%w+)"') or "?"
-    said[#said + 1] = ("it is protected in Word (editing restricted: %s), which neoffice doesn't keep you to"):format(kind)
+  if protection then
+    said[#said + 1] = M.PROTECTION[protection]
   end
   if #said > 0 then
     vim.notify(("neoffice: %s: %s"):format(vim.fs.basename(path), table.concat(said, "; ")), vim.log.levels.WARN)
@@ -1932,9 +1968,10 @@ local function open(buf, path)
   if fmt.unique_drawings then
     fmt.unique_drawings(ctx)
   end
+  local protection = not new and protection_of(base) or nil
   if not new then
     warn_elsewhere(path, "write")
-    warn_kept(base, path)
+    warn_kept(base, path, protection)
   end
   if (ctx.nested_tables or 0) > 0 then
     vim.notify("neoffice: a table inside a table's cell isn't shown; it is kept as it is", vim.log.levels.WARN)
@@ -1947,6 +1984,10 @@ local function open(buf, path)
   doc.tracking = M.config.track_changes
   if doc.tracking == nil then
     doc.tracking = ctx.tracking or false
+  end
+  doc.protection = protection
+  if protection == "tracked" then -- (whatever setup() says)
+    doc.tracking = true
   end
   M.docs[buf] = doc
   for _, ns in pairs(M.ns) do
@@ -2593,6 +2634,11 @@ local function open(buf, path)
   doc.unsaved_other = nil -- (a change neither to its text nor to its comments, not saved yet: see comments.settle)
   require("neoffice.comments").reset(buf) -- (as opened: what was done to its comments before is gone)
   setup_buffer(buf)
+  if protection == "readonly" or protection == "forms" or protection == "comments" then -- (its text: not to be changed)
+    vim.bo[buf].modifiable = false
+    vim.bo[buf].readonly = protection ~= "comments" -- (comments: written with :w)
+  end
+  doc.protected_text = protection and table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n") or nil
   require("neoffice.changes").start(buf)
   -- (the first ones now, for a few milliseconds, a hundred at most: all of a short document's, the
   -- first screens of a long one's, where an edit right after opening is; the rest after)
@@ -2728,8 +2774,12 @@ local function decorate_rows(buf, doc, lines, s, e, paras, header, number, fresh
       api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, 0, { end_col = 6, hl_group = yaml_query() and "@property.yaml" or "NeofficeStyleName", priority = 150 })
       api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, 6, { end_col = 7, hl_group = yaml_query() and "@punctuation.delimiter.yaml" or "NeofficeMark", priority = 150 })
       local text_at = line:find("%S", 8) or #line + 1
+      if text_at <= #line then -- (its text: as a YAML value, a string; one kept as it is, "⟦kept: ...⟧", gray)
+        api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, text_at - 1, { end_col = #line,
+          hl_group = markup.is_kept(line:sub(text_at)) and "NeofficeMark" or yaml_query() and "@string.yaml" or "Normal", priority = 150 })
+      end
       if vim.tbl_contains(vim.tbl_values(markup.ALIGN), line:sub(text_at, text_at + 3)) then
-        api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, text_at - 1, { end_col = text_at + 2, hl_group = "NeofficeMark", priority = 150 })
+        api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, text_at - 1, { end_col = text_at + 2, hl_group = "NeofficeMark", priority = 151 })
       end
       local c = line:find("\\", 8, true)
       while c do
@@ -2738,7 +2788,7 @@ local function decorate_rows(buf, doc, lines, s, e, paras, header, number, fresh
         else
           local word = line:match("^pages?%f[%A]", c + 1)
           if word then
-            api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, c - 1, { end_col = c + #word, hl_group = "neofficeBreak", priority = 150 })
+            api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, c - 1, { end_col = c + #word, hl_group = "neofficeBreak", priority = 151 })
           end
           c = line:find("\\", c + 1, true)
         end
@@ -3872,6 +3922,14 @@ function M.save(buf, target)
     local now = stamp(doc.path)
     if target == doc.path and now and doc.stamp and now ~= doc.stamp and vim.v.cmdbang ~= 1 then
       error("the file was changed by another program since it was read or written (:w! writes over it)")
+    end
+    -- (restricted by its author: see protection_of)
+    if doc.protection == "readonly" or doc.protection == "forms" then
+      error(M.PROTECTION[doc.protection])
+    elseif doc.protection == "comments" and table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n") ~= doc.protected_text then
+      error(M.PROTECTION.comments .. " (u undoes the edit)")
+    elseif doc.protection == "tracked" and not doc.tracking then
+      error(M.PROTECTION.tracked)
     end
     local blocks = M.blocks(buf)
     if #doc.paras == 0 and #blocks == 1 and blocks[1].text == "" then -- (still no paragraph)
