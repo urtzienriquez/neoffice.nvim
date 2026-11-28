@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- neoffice's tests: a small numbered style (as Nature's: superscript numbers, the bibliography's
+     number in a column of its own), the same on every machine -->
+<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0" demote-non-dropping-particle="never">
+  <info>
+    <title>neoffice tests: numbers</title>
+    <id>http://www.zotero.org/styles/neoffice-test-numbers</id>
+    <updated>2026-11-28T00:00:00+00:00</updated>
+  </info>
+  <macro name="author">
+    <names variable="author">
+      <name and="symbol" delimiter=", " initialize-with=". " name-as-sort-order="all" sort-separator=", "/>
+    </names>
+  </macro>
+  <citation collapse="citation-number">
+    <sort>
+      <key variable="citation-number"/>
+    </sort>
+    <layout vertical-align="sup" delimiter=",">
+      <text variable="citation-number"/>
+    </layout>
+  </citation>
+  <bibliography second-field-align="flush">
+    <layout>
+      <text variable="citation-number" suffix="."/>
+      <text macro="author" suffix=" "/>
+      <text variable="title" suffix=". "/>
+      <text variable="container-title" font-style="italic" suffix=" "/>
+      <text variable="publisher" suffix=" "/>
+      <date variable="issued" prefix="(" suffix=").">
+        <date-part name="year"/>
+      </date>
+    </layout>
+  </bibliography>
+</style>

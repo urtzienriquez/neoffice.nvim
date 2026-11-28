@@ -73,7 +73,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
     before_each(function()
       path = H.copy("rich." .. ext)
       vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", vim.fs.dirname(path) .. "/refs.bib") -- (beside it: found)
-      neo.config.citations = { style = "apa" }
+      neo.config.citations = { style = "neoffice-test-author-date", styles = H.FIXTURES }
       H.open(path)
     end)
     after_each(function()
@@ -153,10 +153,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
     end)
 
     it("in a numbered style: numbers in order of citation, the bibliography numbered", function()
-      neo.config.citations = { style = "nature" }
-      if not cite.style_file("nature") then
-        return pending("needs Zotero's nature.csl")
-      end
+      neo.config.citations = { style = "neoffice-test-numbers", styles = H.FIXTURES }
       type_them()
       H.reopen()
       local c = codes()
@@ -177,8 +174,8 @@ for _, ext in ipairs({ "docx", "odt" }) do
 
     it("taken from the document's Zotero preferences: its style", function()
       type_them()
-      H.reopen() -- (APA, written in its preferences)
-      neo.config.citations = { style = "nature" } -- (setup()'s: the document's say otherwise)
+      H.reopen() -- (author-date, written in its preferences)
+      neo.config.citations = { style = "neoffice-test-numbers", styles = H.FIXTURES } -- (setup()'s: the document's say otherwise)
       H.replace(12, " [@smith2020a]", "")
       H.reopen()
       assert.equals("(see Doe & Roe, 2019, p. 3; Smith, 2020)", codes()[1].properties.plainCitation)
@@ -235,10 +232,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
     end
 
     it("in full ([@key]{.full}): the bibliography's entry in place, not in the bibliography, not counted", function()
-      neo.config.citations = { style = "nature" }
-      if not cite.style_file("nature") then
-        return pending("needs Zotero's nature.csl")
-      end
+      neo.config.citations = { style = "neoffice-test-numbers", styles = H.FIXTURES }
       H.set(12, "In this publication: [see @roe2018]{.full}")
       local n = api.nvim_buf_line_count(0)
       api.nvim_buf_set_lines(0, n, n, false, { "", "Others [@smith2020a; @doe2019].", "", "\\bibliography" })
@@ -294,7 +288,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
       local entry = fulls()[1].properties.plainCitation
       assert.equals("see Smith, A. (2020). Lizards in the shade. Oikos.; Doe, J., & Roe, J. (2019). Vipera biology. Press., chap. 2", entry)
       if ext == "docx" then -- (its italics: the bibliography's)
-        assert.truthy(main():find('<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">Vipera biology</w:t></w:r>', 1, true)) -- (APA's: the book's title)
+        assert.truthy(main():find('<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">Vipera biology</w:t></w:r>', 1, true)) -- (the style's: the book's title)
       end
     end)
 
@@ -321,7 +315,7 @@ describe("a citation moved with its paragraph (dd, p)", function()
     it(ext .. ": still shows its formatted text", function()
       local path = H.copy("rich." .. ext)
       vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", vim.fs.dirname(path) .. "/refs.bib")
-      neo.config.citations = { style = "apa" }
+      neo.config.citations = { style = "neoffice-test-author-date", styles = H.FIXTURES }
       H.open(path)
       H.set(12, "Moved [@roe2018].")
       H.reopen()

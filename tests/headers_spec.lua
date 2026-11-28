@@ -121,7 +121,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
       set_top("footer", "")
       H.reopen()
       assert.is_nil(top("footer"))
-      assert.truthy(H.libreoffice_reads(path, "Introduction") or not H.has_libreoffice)
+      assert.truthy(not H.has_libreoffice or H.libreoffice_reads(path, "Introduction"))
     end)
 
     it("keep \\\\page as the characters, not the number", function()
@@ -393,7 +393,11 @@ describe("\\page", function()
       end
     end
     table.sort(found)
-    assert.same({ "NeofficeMark:<|>", "neofficeBreak:\\page", "neofficeBreak:\\pages" }, found)
+    local want = { "NeofficeMark:<|>", "neofficeBreak:\\page", "neofficeBreak:\\pages" }
+    if not H.has_yaml then -- (the ":" then neoffice's own gray, not YAML's)
+      table.insert(want, 1, "NeofficeMark::")
+    end
+    assert.same(want, found)
   end)
 
   it("in the text: written as characters, the language server saying where it is a page number", function()
@@ -446,7 +450,7 @@ describe("the top's highlighting, whatever a header's or footer's line says", fu
     -- (a line it doesn't show, but keeps: it says so)
     assert.truthy(groups(kept):find("NeofficeMark:⟦kept: 2 images⟧", 1, true), groups(kept))
     local footer = vim.fn.index(lines, "footer: **Draft** [x]{color = red} \\page")
-    assert.truthy(groups(footer):find("@string.yaml:**Draft** [x]{color = red} \\page", 1, true), groups(footer))
+    assert.truthy(groups(footer):find((H.has_yaml and "@string.yaml" or "Normal") .. ":**Draft** [x]{color = red} \\page", 1, true), groups(footer))
     assert.truthy(groups(footer):find("neofficeBreak:\\page", 1, true), groups(footer))
     -- (the styles after them: highlighted as before, their names as YAML's keys)
     local style = vim.fn.index(lines, "styles:") + 1

@@ -190,6 +190,7 @@ function H.libreoffice_reads(path, text, format)
 end
 
 H.has_libreoffice = vim.fn.executable("soffice") == 1
+H.has_yaml = pcall(vim.treesitter.query.get, "yaml", "highlights") and vim.treesitter.query.get("yaml", "highlights") ~= nil -- (YAML's tree-sitter parser: its colours at the top, else neoffice's)
 H.has_pandoc = vim.fn.executable("pandoc") == 1 -- (equations: LaTeX <-> Word)
 
 return H
