@@ -34,6 +34,44 @@ describe("neoffice.read", function()
     assert.is_false(commented.comments[1].resolved)
   end)
 
+  it("leaves nothing behind: a document read, or closed, keeps no autocommands", function()
+    local function ours()
+      return #vim.tbl_filter(function(a) return a.group_name and a.group_name:match("^neoffice_%d+$") end, api.nvim_get_autocmds({}))
+    end
+    vim.cmd("silent! %bwipeout!")
+    vim.wait(0)
+    local before = ours()
+    for _ = 1, 3 do
+      assert(read.file(H.copy("rich.docx")))
+    end
+    local buf = H.open(H.copy("rich.odt"))
+    assert.truthy(ours() > before) -- (an open document has its own)
+    api.nvim_buf_delete(buf, { force = true })
+    vim.wait(50, function() return ours() == before end)
+    assert.equals(before, ours())
+  end)
+
+  if H.has_pandoc then
+    it("gives a citation of the .bib files as one character, its items and whether in full", function()
+      local path = H.copy("rich.docx")
+      vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", vim.fs.dirname(path) .. "/refs.bib")
+      require("neoffice").config.citations = { style = "neoffice-test-author-date", styles = H.FIXTURES }
+      local buf = H.open(path)
+      H.set(12, "See [see @doe2019, p. 3; -@roe2018] and [@smith2020a]{.full}.")
+      H.reopen() -- (as Zotero's citations in the file: read back)
+      buf = api.nvim_get_current_buf()
+      require("neoffice").config.citations = nil
+      local p = read.paragraphs(buf)[12]
+      local cites = vim.tbl_filter(function(c) return c.cite end, p.revised)
+      assert.equals(2, #cites)
+      assert.same({ { key = "doe2019", prefix = "see", suffix = ", p. 3" }, { key = "roe2018", prefix = "", suffix = "", suppress = true } }, cites[1].cite.items)
+      assert.is_nil(cites[1].cite.full)
+      assert.equals("", cites[1].ch)
+      assert.is_true(cites[2].cite.full)
+      assert.equals("See  and .", text(p.revised))
+    end)
+  end
+
   it("reads a document file, and says why it can't", function()
     local paragraphs = read.file(H.copy("rich.odt"))
     assert.truthy(#paragraphs > 5)

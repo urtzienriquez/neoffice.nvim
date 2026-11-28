@@ -292,6 +292,86 @@ for _, ext in ipairs({ "docx", "odt" }) do
       end
     end)
 
+    -- (a Zotero citation of the file: as a collaborator's Zotero wrote it, its link to their library)
+    local function zotero_field(data, text, id)
+      local json = vim.json.encode({ citationID = id, properties = { formattedCitation = text, plainCitation = text, noteIndex = 0 },
+        citationItems = { { id = 7, uris = { "http://zotero.org/users/1/items/" .. id }, itemData = data } }, schema = cite.SCHEMA })
+      if ext == "docx" then
+        return '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">ADDIN ZOTERO_ITEM CSL_CITATION '
+          .. json:gsub("&", "&amp;"):gsub("<", "&lt;") .. '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>' .. text .. '</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+      end
+      local name = ("ZOTERO_ITEM CSL_CITATION " .. json .. " RNDabc"):gsub("&", "&amp;"):gsub('"', "&quot;"):gsub("<", "&lt;")
+      return '<text:reference-mark-start text:name="' .. name .. '"/>' .. text .. '<text:reference-mark-end text:name="' .. name .. '"/>'
+    end
+    local DOE = { type = "book", title = "Vipera biology", ["citation-key"] = "doe2019", author = { { family = "Doe", given = "John" } }, issued = { ["date-parts"] = { { 2019 } } } }
+    local function with_paragraph(inner) -- (a paragraph at the end of the file, written as given)
+      local text = main()
+      if ext == "docx" then
+        text = text:gsub("(<w:sectPr)", function(x) return "<w:p>" .. inner .. "</w:p>" .. x end, 1)
+      else
+        text = text:gsub("(</office:text>)", function(x) return "<text:p>" .. inner .. "</text:p>" .. x end, 1)
+      end
+      zip.write(path, { [H.MAIN[ext]] = text })
+      vim.cmd("bwipeout!")
+      H.open(path)
+    end
+
+    it("of the file, in a paragraph edited after it is opened: kept as they are (their id, Zotero's links), not formatted again", function()
+      with_paragraph((ext == "docx" and '<w:r><w:t xml:space="preserve">Reviewed text </w:t></w:r>' or "Reviewed text ")
+        .. zotero_field(DOE, "(Doe, 2019)", "zotDoe") .. (ext == "docx" and '<w:r><w:t xml:space="preserve"> end.</w:t></w:r>' or " end."))
+      local n = #H.paras()
+      assert.equals("Reviewed text [@doe2019] end.", H.paras()[n])
+      local format, calls = cite.format, 0
+      cite.format = function(...) calls = calls + 1 return format(...) end
+      H.replace(n, "Reviewed", "Revised")
+      local ok, err = pcall(H.save)
+      cite.format = format
+      assert(ok, err)
+      assert.equals(0, calls)
+      local c = codes()[1]
+      assert.equals("zotDoe", c.citationID)
+      assert.same({ "http://zotero.org/users/1/items/zotDoe" }, c.citationItems[1].uris)
+      assert.truthy(main():find(">(Doe, 2019)<", 1, true), "its text, as it was")
+    end)
+
+    it("typed with tracking on: in the tracked insertion, gone with it when rejected", function()
+      vim.cmd("Neoffice track on")
+      local r = H.row(12)
+      local line = H.lines()[r]
+      api.nvim_buf_set_text(0, r - 1, #line - 1, r - 1, #line - 1, { " [@doe2019] typed" })
+      require("neoffice.changes").after_edit(api.nvim_get_current_buf())
+      H.save()
+      if ext == "docx" then -- (the field's runs in the w:ins of the text around it)
+        assert.truthy(main():find('<w:ins [^>]*><w:r><w:t xml:space="preserve"> </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/>.-<w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> typed</w:t></w:r></w:ins>'))
+      end
+      H.reopen()
+      assert.equals("Last paragraph [@doe2019] typed.", H.paras()[12])
+      require("neoffice.changes").resolve("reject", true)
+      assert.equals("Last paragraph.", H.paras()[12])
+      H.reopen()
+      assert.equals(0, #codes())
+    end)
+
+    if ext == "docx" then
+      for _, known in ipairs({ true, false }) do
+        it("in a collaborator's tracked insertion" .. (known and "" or ", of an item the .bib hasn't (a field)") .. ": in it still when the paragraph is edited", function()
+          if not known then
+            os.remove(vim.fs.dirname(path) .. "/refs.bib")
+          end
+          with_paragraph('<w:r><w:t xml:space="preserve">Reviewed text</w:t></w:r><w:ins w:id="77" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve"> as shown </w:t></w:r>'
+            .. zotero_field(DOE, "(Doe, 2019)", "zotDoe") .. '<w:r><w:t xml:space="preserve"> more</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> end.</w:t></w:r>')
+          local n = #H.paras()
+          H.replace(n, "Reviewed", "Revised")
+          H.save()
+          assert.truthy(main():find('<w:ins w:id="77" w:author="Reviewer" [^>]*><w:r><w:t xml:space="preserve"> as shown </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/>.-<w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> more</w:t></w:r></w:ins>'))
+          H.reopen()
+          assert.equals(1, #vim.tbl_filter(function(ch) return ch.author == "Reviewer" end, vim.tbl_values(H.doc().change)))
+          require("neoffice.changes").resolve("reject", true)
+          assert.equals("Revised text end.", H.paras()[#H.paras()]) -- (rejected: the citation goes with its text)
+        end)
+      end
+    end
+
     if H.has_libreoffice then
       it("show as formatted in LibreOffice", function()
         type_them()
@@ -306,6 +386,65 @@ for _, ext in ipairs({ "docx", "odt" }) do
     end
   end)
 end
+
+describe("citations in a document pandoc made (as manuscript.nvim's exports)", function()
+  if not H.has_pandoc then
+    return
+  end
+  for _, ext in ipairs({ "docx", "odt" }) do
+    local function made(csl) -- (with pandoc, its "csl" property saying csl; the .bib beside it)
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ "---", "csl: " .. csl, "---", "", "First paragraph.", "", "Second paragraph." }, dir .. "/in.md")
+      assert(vim.system({ "pandoc", dir .. "/in.md", "-o", dir .. "/doc." .. ext }):wait().code == 0)
+      vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", dir .. "/refs.bib")
+      return dir .. "/doc." .. ext, dir
+    end
+    local function plain_of(path) -- (the citations' texts, as written)
+      local out = {}
+      local text = zip.read(path, H.MAIN[ext]):gsub("&quot;", '"'):gsub("&amp;", "&")
+      for json in text:gmatch(ext == "odt" and 'reference%-mark%-start text:name="ZOTERO_ITEM CSL_CITATION (%b{})' or "ZOTERO_ITEM CSL_CITATION (%b{})") do
+        out[#out + 1] = vim.json.decode(json).properties.plainCitation
+      end
+      return out
+    end
+    after_each(function()
+      neo.config.citations = nil
+    end)
+
+    it(ext .. ": formatted in the style it says, the .csl beside it first; still so when opened again", function()
+      local path, dir = made("journal.csl")
+      vim.uv.fs_copyfile(H.FIXTURES .. "neoffice-test-numbers.csl", dir .. "/journal.csl")
+      neo.config.citations = { style = "neoffice-test-author-date", styles = H.FIXTURES } -- (setup()'s: not this document's)
+      H.open(path)
+      H.set(1, "First paragraph [@doe2019].")
+      H.reopen()
+      assert.same({ "1" }, plain_of(path))
+      local id = (ext == "docx" and zip.read(path, "docProps/custom.xml") or zip.read(path, "meta.xml")):gsub("&quot;", '"'):match('style id="([^"]+)"')
+      assert.equals("http://www.zotero.org/styles/neoffice-test-numbers", id) -- (Zotero's preferences: the style's own id)
+      neo.config.citations = {} -- (the style its preferences name not found: the next, the file beside it)
+      H.set(2, "Second paragraph [@smith2020a].")
+      H.reopen()
+      assert.same({ "1", "2" }, plain_of(path))
+      H.set(2, "Second paragraph.")
+      neo.config.citations = { style = "neoffice-test-author-date", styles = H.FIXTURES }
+      os.remove(dir .. "/journal.csl") -- (opened again, elsewhere: by its id, as found)
+      H.set(2, "Second paragraph [@roe2018].")
+      H.reopen()
+      assert.same({ "1", "2" }, plain_of(path))
+    end)
+
+    it(ext .. ": a style it names but isn't found: said, and formatted in pandoc's", function()
+      local path = made("nowhere-to-be-found.csl")
+      neo.config.citations = { styles = H.FIXTURES }
+      H.open(path)
+      H.set(1, "First paragraph [@doe2019].")
+      local said = said_by(H.reopen)
+      assert.truthy(said:find("the citation style nowhere-to-be-found isn't in Zotero's styles folder", 1, true), said)
+      assert.same({ "(Doe and Roe 2019)" }, plain_of(path))
+    end)
+  end
+end)
 
 describe("a citation moved with its paragraph (dd, p)", function()
   if not H.has_pandoc then

@@ -3518,6 +3518,16 @@ function M.zotero_prefs(ctx)
   end
   return #parts > 0 and table.concat(parts) or nil
 end
+-- A custom property of the document, by name (pandoc writes its metadata so: "csl", the style
+-- its citations were formatted in).
+function M.property(ctx, name)
+  local doc = part(ctx, CUSTOM)
+  for _, prop in ipairs(doc and xml.collect(doc, { property = true }) or {}) do
+    if xml.attr(prop, "name") == name then
+      return xml.text(prop)
+    end
+  end
+end
 function M.set_zotero_prefs(ctx, data)
   local doc = part(ctx, CUSTOM, '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="' .. VT .. '"/>')
   local props = xml.find(doc, "Properties")
@@ -4180,6 +4190,20 @@ local function revision(ctx, tag, ch)
   return el
 end
 
+-- A tracked insertion's element in paragraph p, to hold an object of it (a field's runs, an image's
+-- run): as its text's (the first part the id it had, any other part one of its own).
+local function inserted_into(ctx, p, ins)
+  ins.node = ins.node or revision(ctx, "w:ins", ins)
+  local wrap = xml.append(p, xml.elem(ins.moved and "w:moveTo" or "w:ins", vim.deepcopy(ins.node.attrs)))
+  ctx.mark_ids = ctx.mark_ids or {}
+  local id = xml.attr(wrap, "w:id")
+  if not id or ctx.mark_ids[id] then
+    xml.set_attr(wrap, "w:id", xml.attr(revision(ctx, "w:ins", ins), "w:id"))
+  end
+  ctx.mark_ids[xml.attr(wrap, "w:id")] = true
+  return wrap
+end
+
 local function comment_id(ctx, c)
   if not c.id then
     c.id, ctx.next_comment = tostring(ctx.next_comment), ctx.next_comment + 1
@@ -4413,7 +4437,18 @@ function M.fill(ctx, p, block, pieces)
       end
       xml.append(cur.ins or cur.el, text_run(piece, ctx, base))
     elseif not (piece.insert_start or piece.insert_end) then
+      local was = cur
       cur = { el = p }
+      -- (where an object of a tracked insertion goes: in it, the one the text before it is in, and
+      -- the text after it in it too; not in one, the paragraph)
+      local function in_insertion()
+        if not piece.insert then
+          return p
+        end
+        local into = was and was.el == p and was.insert == piece.insert and was.ins or inserted_into(ctx, p, piece.insert)
+        cur = { el = p, insert = piece.insert, ins = into }
+        return into
+      end
       local del = piece.deletion
       ctx.mark_ids = ctx.mark_ids or {}
       if del and del.node and piece.deleted == del.text and ctx.mark_ids[xml.attr(del.node, "w:id") or ""] then
@@ -4463,9 +4498,9 @@ function M.fill(ctx, p, block, pieces)
           xml.append(wrap, xml.copy(el))
         end
         xml.append(wrap, char("end"))
-      elseif piece.object and not piece.object.tag then -- (a field: its runs)
+      elseif piece.object and not piece.object.tag then -- (a field: its runs; in a tracked insertion, in it)
         for _, el in ipairs(piece.object.children) do
-          xml.append(p, xml.copy(el))
+          xml.append(in_insertion(), xml.copy(el))
         end
       elseif piece.object or del then
         if piece.note and not has(part(ctx, FOOTNOTES) or {}, "w:footnote", "w:id", piece.note.id) then
@@ -4483,7 +4518,7 @@ function M.fill(ctx, p, block, pieces)
           end
           ctx.footnote_ids[piece.note.id], ctx.dirty[FOOTNOTES] = true, true
         end
-        xml.append(p, piece.object or del.node)
+        xml.append(piece.object and piece.object.tag == "w:r" and in_insertion() or p, piece.object or del.node) -- (an image's, a footnote's run)
         if del and not piece.object then
           ctx.mark_ids[xml.attr(del.node, "w:id") or ""] = true
         end

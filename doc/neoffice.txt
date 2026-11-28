@@ -560,11 +560,18 @@ Zotero itself isn't needed: it keeps your library, Better BibTeX the .bib.
 - The .bib files: those beside the document, and `citations.bib_files` in
   setup() (else citeref's: citeref.nvim's picker and completion insert keys
   here too). A key none of them has: the save says so.
-- The style: the one the document's Zotero preferences say (a document a
-  Zotero plugin made, or neoffice once it has citations), else
-  `citations.style` (a CSL style by name, found in Zotero's styles folder or
-  `citations.styles`, or a .csl file), else pandoc's (Chicago author-date).
-  Styles that put citations in footnotes aren't supported yet.
+- The style: the first found of those the document names, its Zotero
+  preferences' (a document a Zotero plugin made, or neoffice once it has
+  citations) and, in a document pandoc made (manuscript.nvim's exports), the
+  one pandoc formatted its citations in (its `csl` property: that file beside
+  the document, or that style); else `citations.style` (a CSL style by name,
+  found in Zotero's styles folder or `citations.styles`, or a .csl file),
+  else pandoc's (Chicago author-date). A style the document names that isn't
+  found: the save says so. Styles that put citations in footnotes aren't
+  supported yet.
+- Typed with tracking on (|neoffice-changes|), a citation is a tracked
+  insertion, as the words around it; one in someone else's tracked insertion
+  stays in it.
 - Citations Zotero inserted (a collaborator's) show as `[@key]` when their
   entries are in your .bib (by citation key, DOI, or title and year); others
   stay as they are, `⟦(Smith, 2020)⟧`, formatted with the rest from the data
@@ -1001,6 +1008,13 @@ lines and text; its characters as they were before its tracked changes (all
 rejected, with the formatting from before formatting changes) and with them
 (all accepted), each { ch, b, i, u, s, h, sup, sub, link, ... }; and its
 comments, { author, text, resolved, replies = { { author, text }, ... } }.
+An image, equation, footnote, field or citation is one character, its `ch`
+"", with { image }, { math }, { footnote }, { field = { text } } or
+{ cite = { items = { { key, prefix, suffix, suppress }, ... }, full } }: a
+citation of the .bib files (|neoffice-citations|), "[see @a, p. 4; -@b]"
+(prefix "see", suffix ", p. 4", suppress: the author left out), full for a
+reference in full. (Version 2: Zotero's citations of items of the .bib files
+are { cite }; in version 1 they were { field }.)
 
 ==============================================================================
 COMMANDS                                                         *:Neoffice*

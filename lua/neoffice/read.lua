@@ -7,9 +7,14 @@
 --   revised   its characters with them (all accepted)
 --   comments  the comments on it: { author, text, resolved, replies = { { author, text }... } }
 -- A character is { ch, b, i, u, s, h, sup, sub, link, ... } (see markup.parse): ch is "" for an
--- image, equation, footnote or field, which have { image }, { math }, { footnote }, { field }.
+-- image, equation, footnote, field or citation, which have { image }, { math }, { footnote },
+-- { field = { text } }, { cite = { items = { { key, prefix, suffix, suppress } }, full } }.
+-- A citation is one of the document's .bib files (see cite.lua): "[see @a, p. 4; -@b]" (prefix
+-- "see", suffix ", p. 4"; suppress, the author left out), full for "[@a]{.full}" (the reference in
+-- full). A Zotero citation of an item they haven't stays a field, its text as shown.
+-- (version 2: Zotero's citations of the .bib files' items are { cite }, no longer { field })
 local api = vim.api
-local M = { version = 1 }
+local M = { version = 2 }
 
 local function neo()
   return require("neoffice")

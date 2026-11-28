@@ -993,6 +993,7 @@ local function pieces(buf, para, new)
     if ch.image and mark then
       used_image[mark[1]] = true
     end
+    local objects_from = #out -- (the pieces this character makes, if it is an object: see below)
     if ch.image then -- unchanged, edited (another path or alt text) or new
       local same = object and object.image and object.image.path == ch.image.path and object.image.alt == ch.image.alt
         and floats.key(object.image) == floats.key(ch.image)
@@ -1087,6 +1088,19 @@ local function pieces(buf, para, new)
           text[#text + 1] = nxt.ch
           k = k + 1
           nxt = chars[k + 1]
+        end
+      end
+    end
+    -- (an object of the document in a tracked insertion, a field, a citation, an image's or a
+    -- footnote's run, or a citation typed with tracking on: in the insertion, as its text is; the
+    -- formats write it so, see docx.fill)
+    for j = objects_from + 1, has_inserts and #out or 0 do
+      local piece = out[j]
+      if type(piece.text) ~= "table" and (piece.object or piece.cite) then
+        for _, m in ipairs(changes) do
+          if m[5].type == "insert" and covers(m, ch.row, ch.col) then
+            piece.insert = m[5]
+          end
         end
       end
     end
@@ -1344,7 +1358,10 @@ local function setup_buffer(buf)
   end
   local group = api.nvim_create_augroup("neoffice_" .. buf, {})
   api.nvim_create_autocmd("BufWinEnter", { group = group, buffer = buf, callback = window })
-  api.nvim_create_autocmd("BufWipeout", { group = group, buffer = buf, callback = function() M.docs[buf] = nil end })
+  api.nvim_create_autocmd("BufWipeout", { group = group, buffer = buf, callback = function()
+    M.docs[buf] = nil
+    vim.schedule(function() pcall(api.nvim_del_augroup_by_id, group) end) -- (its autocmds for every window too: gone with it)
+  end })
   api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     group = group,
     buffer = buf,
@@ -1759,11 +1776,30 @@ end
 
 -- The style of a document's citations: the CSL file of the one its Zotero preferences say, else
 -- setup()'s (citations.style); nil: pandoc's own.
-local function cite_style(fmt, ctx)
+-- (each style the document names, the first found: its Zotero preferences'; a document pandoc made,
+-- as manuscript.nvim's exports, the one it says it formatted them in, its "csl" property, that file
+-- beside the document or that style; setup()'s then. Named, and none found: nil, and the first's name.)
+local function cite_style(fmt, ctx, path)
   local cite = require("neoffice.cite")
+  local named = {}
   local prefs = fmt.zotero_prefs and fmt.zotero_prefs(ctx)
-  local style = cite.style_of_prefs(prefs) or (M.config.citations or {}).style
-  return cite.style_file(style), style
+  named[#named + 1] = cite.style_of_prefs(prefs)
+  local csl = fmt.property and fmt.property(ctx, "csl")
+  if csl and csl ~= "" then
+    local beside = path and csl:match("%.csl$") and vim.fs.joinpath(vim.fs.dirname(path), csl)
+    if beside and vim.uv.fs_stat(beside) then
+      named[#named + 1] = beside
+    end
+    named[#named + 1] = (vim.fs.basename(csl):gsub("%.csl$", ""))
+  end
+  named[#named + 1] = (M.config.citations or {}).style
+  for _, style in ipairs(named) do
+    local file = cite.style_file(style)
+    if file then
+      return file, style
+    end
+  end
+  return nil, named[1]
 end
 
 local function find_captions(paras)
@@ -2038,7 +2074,7 @@ local function open(buf, path)
     doc.tracking = ctx.tracking or false
   end
   if fmt.citations then -- (its citations as written: formatted again only when they change, see M.save)
-    ctx.cite_sig = require("neoffice.cite").signature(fmt.citations(ctx), (cite_style(fmt, ctx)))
+    ctx.cite_sig = require("neoffice.cite").signature(fmt.citations(ctx), (cite_style(fmt, ctx, path)))
   end
   doc.protection = protection
   if protection == "tracked" then -- (whatever setup() says)
@@ -2566,7 +2602,7 @@ local function open(buf, path)
         ra, ca = r, 0 -- (a range from an earlier paragraph ends where this one's line starts, before any "- ")
       end
       seen_text = seen_text or (s.text and s.text ~= "")
-      local data = s.object and { node = s.object, visible = s.visible, image = s.image, math = s.math, footnote = s.footnote, field = s.field }
+      local data = s.object and { node = s.object, visible = s.visible, image = s.image, math = s.math, footnote = s.footnote, field = s.field, cite = s.cite }
       if s.deletion then
         marks[#marks + 1] = { "change", s.deletion, ra, ca, rb, cb }
       elseif s.object then
@@ -4199,8 +4235,11 @@ function M.save(buf, target)
           assert(not block.box, ("line %d: a citation in a box isn't written yet"):format(block.first))
           cite_entries = cite_entries or cite.entries(cite.bib_files(doc.path))
           for _, it in ipairs(piece.cite.items) do
-            assert(cite_entries.by_key[it.key], ("line %d: @%s isn't an entry of the .bib files (%s)"):format(block.first, it.key,
-              table.concat(vim.tbl_map(function(f) return vim.fn.fnamemodify(f, ":~") end, cite.bib_files(doc.path)), ", ")))
+            local files = cite.bib_files(doc.path)
+            assert(cite_entries.by_key[it.key], #files == 0
+              and ("line %d: @%s: no .bib file was found (one beside the document, citations.bib_files in setup(), or citeref's)"):format(block.first, it.key)
+              or ("line %d: @%s isn't an entry of the .bib files (%s)"):format(block.first, it.key,
+                table.concat(vim.tbl_map(function(f) return vim.fn.fnamemodify(f, ":~") end, files), ", ")))
           end
           local json = cite.code(piece.cite.items, cite_entries.by_key, "[…]", piece.cite.original)
           piece.object, piece.cite_new, piece.cite = doc.fmt.new_citation(doc.ctx, json, piece.cite.full), vim.tbl_extend("force", piece.cite, { json = json }), nil
@@ -4643,9 +4682,13 @@ function M.save(buf, target)
     if doc.fmt.citations then
       local cite = require("neoffice.cite")
       local fields = doc.fmt.citations(ctx)
-      local csl, style = cite_style(doc.fmt, ctx)
+      local csl, style = cite_style(doc.fmt, ctx, doc.path)
       cite_sig = cite.signature(fields, csl)
       if (cite_sig ~= ctx.cite_sig or cites_written) and #fields > 0 then
+        if style and not csl then -- (a style named, not found: said, not changed silently)
+          vim.notify(("neoffice: the citation style %s isn't in Zotero's styles folder or citations.styles: the citations are formatted in pandoc's (Chicago author-date)")
+            :format(style), vim.log.levels.WARN)
+        end
         cite_entries = cite_entries or cite.entries(cite.bib_files(doc.path))
         local refs, cits = {}, {}
         for _, f in ipairs(fields) do

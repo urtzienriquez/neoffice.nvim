@@ -561,3 +561,26 @@ describe("typing in someone else's inserted empty paragraph", function()
     assert.truthy(zip.read(H.doc().path, "word/document.xml"):find('w:author="John"', 1, true)) -- (his paragraph break)
   end)
 end)
+
+describe("someone else's tracked insertion with an image in it", function()
+  it("keeps the image in it when its paragraph is edited (rejected, the image goes too)", function()
+    local path = H.copy("rich.docx", function(name, text)
+      if name == "word/document.xml" then -- (the image of "An image ... here." inserted by a reviewer)
+        return (text:gsub("(<w:r><w:drawing>.-</w:drawing></w:r>)", '<w:ins w:id="78" w:author="Reviewer" w:date="2026-01-01T00:00:00Z">%1</w:ins>', 1))
+      end
+      return text
+    end)
+    H.open(path)
+    local n
+    for k, p in ipairs(H.paras()) do
+      n = n or (p:find("^An image") and k)
+    end
+    H.replace(n, "An image", "One image")
+    H.save()
+    assert.truthy(zip.read(path, "word/document.xml"):find('<w:ins w:id="78" w:author="Reviewer" [^>]*><w:r><w:drawing>.-</w:drawing></w:r></w:ins>'))
+    H.reopen()
+    assert.equals(1, #H.changes("Reviewer"))
+    changes.resolve("reject", true)
+    assert.is_nil(H.paras()[n]:find("![", 1, true), H.paras()[n])
+  end)
+end)

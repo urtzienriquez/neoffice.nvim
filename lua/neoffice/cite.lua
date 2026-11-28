@@ -302,7 +302,9 @@ function M.style_of_prefs(data)
   return data and data:match('<style[^>]-id="([^"]+)"')
 end
 function M.prefs(style, field_type)
-  local id = style and (style:match("^https?://") and style or "http://www.zotero.org/styles/" .. (style:match("([^/]+)%.csl$") or style)) or "http://www.zotero.org/styles/chicago-author-date"
+  local file = style and not style:match("^https?://") and M.style_file(style)
+  local own = file and (table.concat(vim.fn.readfile(file, "", 40), "\n"):match("<info>.-<id>%s*(.-)%s*</id>")) -- (the style's id, as Zotero knows it)
+  local id = own or style and (style:match("^https?://") and style or "http://www.zotero.org/styles/" .. (style:match("([^/]+)%.csl$") or style)) or "http://www.zotero.org/styles/chicago-author-date"
   return ('<data data-version="3" zotero-version="7.0"><session id="%s"/><style id="%s" locale="en-US" hasBibliography="1" bibliographyStyleHasBeenSet="1"/>'
     .. '<prefs><pref name="fieldType" value="%s"/><pref name="automaticJournalAbbreviations" value="true"/></prefs></data>'):format(random_id(8), vim.fn.escape(id, '"'), field_type)
 end

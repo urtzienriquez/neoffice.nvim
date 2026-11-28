@@ -2907,6 +2907,16 @@ function M.zotero_prefs(ctx)
   end
   return #parts > 0 and table.concat(parts) or nil
 end
+-- A user-defined property of the document, by name (pandoc writes its metadata so: "csl", the
+-- style its citations were formatted in).
+function M.property(ctx, name)
+  local doc = meta_doc(ctx)
+  for _, el in ipairs(doc and xml.collect(doc, { ["meta:user-defined"] = true }) or {}) do
+    if xml.attr(el, "meta:name") == name then
+      return xml.text(el)
+    end
+  end
+end
 function M.set_zotero_prefs(ctx, data)
   local doc = meta_doc(ctx)
   local meta = doc and xml.find(doc, "office:meta")
