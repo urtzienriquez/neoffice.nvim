@@ -1267,7 +1267,18 @@ local function setup_buffer(buf)
   -- Tab types a tab (a document's tab, shown as →), not spaces, whatever 'expandtab' and 'smarttab'
   -- say (a completion plugin that uses Tab hands it on to this, as blink.cmp does); >> and << move a
   -- list item by a level: two spaces, never a tab
-  vim.keymap.set("i", "<Tab>", "<C-v><Tab>", { buffer = buf, desc = "neoffice: a tab" })
+  -- (in a snippet, its next field: as a completion plugin's Tab, which may not be on the buffer yet,
+  -- one loaded when insert mode is first entered)
+  vim.keymap.set("i", "<Tab>", function()
+    if vim.snippet and vim.snippet.active({ direction = 1 }) then
+      return vim.snippet.jump(1)
+    end
+    local luasnip = package.loaded.luasnip
+    if luasnip and luasnip.locally_jumpable and luasnip.locally_jumpable(1) then
+      return luasnip.jump(1)
+    end
+    api.nvim_feedkeys(vim.keycode("<C-v><Tab>"), "ni", false) -- (first, before what is typed after it)
+  end, { buffer = buf, desc = "neoffice: a tab (in a snippet: its next field)" })
   local help = type(M.config.keymaps) == "table" and M.config.keymaps.help
   if help then -- (its help: the only key neoffice sets in a document)
     vim.keymap.set("n", help, function() M.help("neoffice") end, { buffer = buf, nowait = true, silent = true, desc = "neoffice: help" })

@@ -299,3 +299,37 @@ describe("snippets", function()
     require("neoffice").config.page = false
   end)
 end)
+
+describe("Tab in a document", function()
+  local api = vim.api
+  local H = dofile("tests/helpers.lua")
+  it("types a tab, and in a snippet goes to its next field (a completion plugin's not there yet)", function()
+    while vim.fn.getchar(0) ~= 0 do -- (keys other tests left waiting: not typed here)
+    end
+    H.open(H.copy("rich.docx"))
+    vim.cmd("stopinsert")
+    local n = api.nvim_buf_line_count(0)
+    api.nvim_buf_set_lines(0, n, n, false, { "", "a" })
+    api.nvim_win_set_cursor(0, { n + 2, 0 })
+    api.nvim_feedkeys(api.nvim_replace_termcodes("A<Tab>b<Esc>", true, false, true), "mx", false)
+    assert.equals("a\tb", api.nvim_buf_get_lines(0, n + 1, n + 2, false)[1])
+    -- (in a snippet: its next field, Neovim's own snippets' or LuaSnip's; no tab typed)
+    local tab = vim.fn.maparg("<Tab>", "i", false, true).callback
+    local real, typed, jumped = vim.snippet, {}, {}
+    local feed = api.nvim_feedkeys
+    api.nvim_feedkeys = function(k) typed[#typed + 1] = k end
+    local ok, err = pcall(function()
+      vim.snippet = { active = function(f) return f.direction == 1 end, jump = function(d) jumped[#jumped + 1] = "nvim " .. d end }
+      tab()
+      vim.snippet = { active = function() return false end, jump = function() end }
+      package.loaded.luasnip = { locally_jumpable = function(d) return d == 1 end, jump = function(d) jumped[#jumped + 1] = "luasnip " .. d end }
+      tab()
+      package.loaded.luasnip = { locally_jumpable = function() return false end, jump = function() end }
+      tab()
+    end)
+    vim.snippet, package.loaded.luasnip, api.nvim_feedkeys = real, nil, feed
+    assert(ok, err)
+    assert.same({ "nvim 1", "luasnip 1" }, jumped)
+    assert.same({ vim.keycode("<C-v><Tab>") }, typed) -- (the last: no snippet, a tab)
+  end)
+end)
