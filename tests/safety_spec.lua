@@ -418,19 +418,22 @@ describe("writing the file", function()
       local before = H.bytes(path)
       H.open(path)
       H.set(12, "Something else entirely.")
-      local real_open = io.open
-      io.open = function(p, mode) -- (each file neoffice writes beside another gets half of what it should)
-        local f, err = real_open(p, mode)
-        if f and mode == "wb" and p:match("%.neoffice~$") then
-          return setmetatable({}, { __index = {
-            write = function(_, data) return f:write(data:sub(1, math.floor(#data / 2))) end,
-            close = function() return f:close() end,
-          } })
+      local real_open, real_write, short = vim.uv.fs_open, vim.uv.fs_write, {}
+      vim.uv.fs_open = function(p, ...) -- (each file neoffice writes beside another gets half of what it should)
+        local fd, err = real_open(p, ...)
+        if fd and type(p) == "string" and p:match("%.neoffice~%x+$") then
+          short[fd] = true
         end
-        return f, err
+        return fd, err
+      end
+      vim.uv.fs_write = function(fd, data, ...)
+        if short[fd] and type(data) == "string" then
+          return real_write(fd, data:sub(1, math.floor(#data / 2)), ...)
+        end
+        return real_write(fd, data, ...)
       end
       local said = notes(function() H.save() end)
-      io.open = real_open
+      vim.uv.fs_open, vim.uv.fs_write = real_open, real_write
       assert.truthy(said:find("Save failed", 1, true), said)
       assert.equals(before, H.bytes(path))
       H.save() -- (and once the disk has room, it is written)

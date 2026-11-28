@@ -946,6 +946,12 @@ local function unbracket(line, cols)
   return table.concat(out), moved
 end
 
+-- Whether a piece of what is written ends with a "!" that isn't escaped already ("\\!" is; "\\\\!",
+-- a backslash then "!", isn't): one that would make "![" an image.
+local function bare_bang(s)
+  local slashes = s and s:match("(\\*)!$")
+  return slashes ~= nil and #slashes % 2 == 0
+end
 function M.render(spans, block, strict)
   local parts, cols, len, cur = {}, {}, 0, {}
   local function put(s)
@@ -966,7 +972,7 @@ function M.render(spans, block, strict)
         put("]{" .. M.render_span_attrs(cur) .. "}")
       end
       if span_key(to) then
-        if (parts[#parts] or ""):sub(-1) == "!" then -- (so "![" doesn't read as an image)
+        if bare_bang(parts[#parts]) then -- (so "![" doesn't read as an image)
           parts[#parts], len = parts[#parts]:sub(1, -2) .. "\\!", len + 1
         end
         put("[")
@@ -988,7 +994,7 @@ function M.render(spans, block, strict)
       end
     end
     if to.link and to.link ~= cur.link then
-      if (parts[#parts] or ""):sub(-1) == "!" then -- so "![" doesn't read as an image
+      if bare_bang(parts[#parts]) then -- so "![" doesn't read as an image
         parts[#parts], len = parts[#parts]:sub(1, -2) .. "\\!", len + 1
       end
       put("[")
@@ -1358,6 +1364,9 @@ function M.parse(line)
     return after
   end
   local function later(mark, from) -- (an unescaped `mark` after `from`: a mark only opens if it closes)
+    if line:sub(from, from + #mark - 1) == mark then -- (around nothing: "****", "++++" are characters)
+      return false
+    end
     local p = from
     while p <= #line do
       if line:sub(p, p) == "\\" then
@@ -1511,7 +1520,7 @@ function M.parse(line)
       span_close, span_after = close, after
       cur.font, cur.size, cur.color, cur.span_bad = attrs and attrs.font, attrs and attrs.size, attrs and attrs.color, bad
       pos = pos + 1
-    elseif c == "[" and not cur.link and find_link(pos) then
+    elseif c == "[" and not cur.link and line:sub(pos + 1, pos + 1) ~= "]" and find_link(pos) then -- ("[](url)": characters, as a link of no text would be lost)
       link_close, cur.link = find_link(pos)
       pos = pos + 1
     else

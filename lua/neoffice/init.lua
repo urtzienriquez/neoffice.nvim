@@ -811,6 +811,7 @@ local function pieces(buf, para, new)
   -- was moved with dd and p; its mark then goes to its new place)
   -- (an image the same way: the one of the same file inside the document)
   local used_image = {} -- (image marks already matched: each once)
+  local used_object = {} -- (and footnotes', equations', fields')
   local function lost_field(ch)
     local everywhere = api.nvim_buf_get_extmarks(buf, M.ns.object, 0, -1, { details = true })
     for _, list in ipairs({ objects, everywhere }) do
@@ -929,11 +930,40 @@ local function pieces(buf, para, new)
     local mark
     if ch.ch == "￼" or ch.image or ch.math or ch.footnote or ch.field then
       for _, m in ipairs(objects) do
-        if m[2] == ch.row and m[3] == ch.col and doc.object[m[1]].visible then
+        if m[2] == ch.row and m[3] == ch.col and doc.object[m[1]].visible and not used_object[m[1]] then
           mark = m
           break
         end
       end
+      -- (text typed right before it: its mark starts before that text, as marks don't move with what
+      -- is typed at their start; it ends where it ends. Else one of the same footnote, equation or
+      -- field, not taken: moved with dd and p)
+      local function kind_of(o)
+        return o and (o.footnote and "footnote" or o.math and "math" or o.field and "field") or nil
+      end
+      local want = ch.footnote and "footnote" or ch.math and "math" or ch.field and "field" or nil
+      if want and not (mark and kind_of(doc.object[mark[1]]) == want) then
+        local by_end, by_content
+        for _, m in ipairs(objects) do
+          local o = doc.object[m[1]]
+          -- (one starting in this paragraph: not one a paragraph copied above it starts with)
+          local here = m[2] >= para.first - 1 and m[2] <= para.owns - 1 and inside(m[2], m[3])
+          if here and o and o.visible and not used_object[m[1]] and kind_of(o) == want then
+            if not by_end and m[4].end_row == ch.end_row and m[4].end_col == ch.end_col then
+              by_end = m
+            end
+            local same = want == "footnote" and o.footnote.text == ch.footnote.text or want == "math" and o.math.tex == ch.math.tex
+              or want == "field" and o.field.text == ch.field.text
+            if not by_content and same then
+              by_content = m
+            end
+          end
+        end
+        mark = by_end or by_content or mark
+      end
+    end
+    if mark and (ch.footnote or ch.math or ch.field) then
+      used_object[mark[1]] = true
     end
     local object = mark and doc.object[mark[1]]
     if ch.image and not (object and object.image and object.image.path == ch.image.path and not used_image[mark[1]]) then
@@ -2245,7 +2275,7 @@ local function open(buf, path)
   local pages = require("neoffice.pages")
   local section_at = {} -- (paragraph index -> section)
   doc.sections, doc.section_mark = nil, {}
-  if M.config.page ~= false and doc.fmt.sections and last_text > 0 then
+  if M.config.page ~= false and doc.fmt.sections then -- (an empty one's too: its page line not shown, but typed, read)
     doc.sections = doc.fmt.sections(ctx, paras)
     for j, sec in ipairs(doc.sections) do
       sec.view = pages.view(sec.props)
@@ -2257,7 +2287,7 @@ local function open(buf, path)
   if doc.sections and doc.fmt.line_numbers then -- (the document's, at its top: see pages.lua)
     doc.sections[1].view["line-numbers"] = doc.fmt.line_numbers(ctx)
   end
-  local page_line = doc.sections and pages.render(doc.sections[1].view, true) or nil
+  local page_line = doc.sections and last_text > 0 and pages.render(doc.sections[1].view, true) or nil
   doc.hf = nil -- (its header's and footer's lines: see markup.hf_parse)
   if doc.sections and doc.fmt.header_footer then
     doc.hf = {}
@@ -3536,7 +3566,7 @@ end
 -- paragraph (it needs one), unless every paragraph of its table was deleted: then the table goes.
 -- (A bookmark's end in one, whose other end stays, goes to the nearest paragraph that stays: a
 -- bookmark over several paragraphs keeps both its ends; one over deleted paragraphs only goes.)
-local function remove_paragraphs(fmt, nodes)
+local function remove_paragraphs(fmt, nodes, ctx)
   local going, rescued = {}, {}
   for _, node in ipairs(nodes) do
     going[node] = true
@@ -3642,6 +3672,7 @@ end
 
 -- The bytes of an image: a file inside the document (as shown when it was opened) or on disk
 -- (~ or relative to the document's folder).
+M.MAX_IMAGE = 50 * 1048576 -- (an image put in a document: 50 MB at most)
 local function read_image(doc, path)
   local data
   if doc.ctx.entries[path] then
@@ -3651,8 +3682,11 @@ local function read_image(doc, path)
     if not file:match("^/") then
       file = vim.fs.joinpath(vim.fs.dirname(doc.path), file)
     end
-    local f = io.open(file, "rb")
-    data = f and f:read("*a")
+    local stat = vim.uv.fs_stat(file) -- (a file, of an image's size: not a device, a pipe, a folder)
+    assert(not stat or stat.type == "file", "not an image file: " .. path)
+    assert(not stat or stat.size <= M.MAX_IMAGE, ("image too big (over %d MB): %s"):format(M.MAX_IMAGE / 1048576, path))
+    local f = stat and io.open(file, "rb")
+    data = f and f:read(M.MAX_IMAGE + 1)
     if f then
       f:close()
     end
@@ -4369,7 +4403,7 @@ function M.save(buf, target)
       for _, old in ipairs(deleted) do
         vim.list_extend(nodes, doc.tocs[old] or { doc.paras[old] })
       end
-      remove_paragraphs(doc.fmt, nodes)
+      remove_paragraphs(doc.fmt, nodes, ctx)
       ctx.dirty[doc.fmt.MAIN] = true
     end
     -- each box in the paragraph after it (the first that isn't in a box or a table), placed as its
@@ -4441,7 +4475,11 @@ function M.save(buf, target)
         sec.first = paras[first]
         sec.holder = section_plan[j + 1] and paras[section_plan[j + 1].first_block - 1] or nil
       end
+      local page_before = doc.fmt.realign_floats and doc.fmt.page(ctx)
       doc.fmt.set_sections(ctx, section_plan)
+      if page_before then -- (what floats right or centred: there still, on the page as it now is)
+        doc.fmt.realign_floats(ctx, page_before)
+      end
     end
     if ctx.dirty[doc.fmt.MAIN] and doc.fmt.number_captions then -- (captions added, removed, moved)
       doc.fmt.number_captions(ctx)

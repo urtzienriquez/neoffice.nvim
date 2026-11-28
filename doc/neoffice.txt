@@ -534,8 +534,10 @@ FOOTNOTES AND FIELDS                                      *neoffice-footnotes*
 A footnote is `^[its text]`, where its number is in the text: edit its text,
 type a new one, or delete it (in .docx files it leaves footnotes.xml too). A
 new footnote looks like the document's other footnotes. One with several
-paragraphs shows them joined; editing it makes it one paragraph. Endnotes show
-as `￼`.
+paragraphs shows them joined, a citation in it its text. In a .docx, one that
+is more than text in one formatting (italic words, a citation, a tracked
+change, several paragraphs) is kept as it is: editing its text is refused,
+not written flattened (edit it in Word or LibreOffice). Endnotes show as `￼`.
 
                                                              *neoffice-fields*
 Fields (citations from Zotero or Mendeley, cross-references, dates, page

@@ -133,7 +133,8 @@ threading.Thread(target=watch_parent, daemon=True).start()
 def convert(src, dst):
     copy = os.path.join(WORK, "document" + os.path.splitext(src)[1].lower())
     shutil.copyfile(src, copy)
-    part = os.path.join(os.path.dirname(dst) or ".", "." + os.path.basename(dst) + ".neoffice-part")
+    # (a name of its own, random: no link anyone put there beforehand is followed)
+    part = os.path.join(os.path.dirname(dst) or ".", "." + os.path.basename(dst) + ".neoffice-part" + secrets.token_hex(8))
     # (no macros run, no links updated: a document from someone else does nothing but be drawn)
     doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(copy), "_blank", 0,
                                        (prop("Hidden", True), prop("ReadOnly", True),

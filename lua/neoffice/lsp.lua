@@ -521,7 +521,7 @@ local function completion(buf, pos)
         if not doc.text_fonts or doc.text_fonts.paras ~= doc.paras then
           local count, known = {}, {}
           for _, props in pairs(doc.run) do
-            if known[props] == nil then
+            if props and known[props] == nil then -- (false: a run of no properties of its own)
               known[props] = doc.fmt.run_font(doc.ctx, props).font or false
             end
             local f = known[props]

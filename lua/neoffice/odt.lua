@@ -34,7 +34,7 @@ local FLAGS = { "b", "i", "u", "s", "h", "sup", "sub" } -- (see markup.FLAGS)
 local ALIGN = { center = "center", ["end"] = "right", right = "right", justify = "justify" } -- fo:text-align
 local QUOTES = { Quotations = true, Block_20_Text = true, Quote = true, Intense_20_Quote = true }
 local CAPTIONS = { Caption = true, Table = true, Figure = true, Illustration = true, Drawing = true }
-local caption_style, para_attrs, style_attrs, automatic -- (below)
+local caption_style, para_attrs, style_attrs, automatic, forget_style -- (below)
 
 -- The formatting { b, i, u, sup, sub } of a text style, following its parent styles, starting
 -- from `inherited` (that of the enclosing text).
@@ -109,8 +109,8 @@ local function image_of(ctx, frame)
     return nil
   end
   local image = xml.child(frame, "draw:image")
-  local path = image and xml.attr(image, "xlink:href")
-  if path and not path:match("^%a+:") and not path:match("^%.%./") then
+  local path = image and zip.part_path("", xml.attr(image, "xlink:href"), ctx.entries) -- (a part of it: never a file outside it)
+  if path then
     local alt = xml.child(frame, "svg:desc") or xml.child(frame, "svg:title")
     local cm = markup.cm(xml.attr(frame, "svg:width"))
     local out = { path = path, alt = alt and vim.trim(xml.text(alt):gsub("%s+", " ")) or "", width = cm and markup.width(cm) or nil }
@@ -322,7 +322,8 @@ para_attrs = function(ctx, p)
   local paras = require("neoffice.paras")
   local style = ctx.auto_paras[xml.attr(p, "text:style-name") or ""]
   local out = raw_attrs(style and xml.child(style, "style:paragraph-properties"))
-  local base = style_attrs(ctx, style and xml.attr(style, "style:parent-style-name") or xml.attr(p, "text:style-name"))
+  -- (its style: what its automatic one is based on, none if none, the default's; not that one itself)
+  local base = style_attrs(ctx, style and (xml.attr(style, "style:parent-style-name") or nil) or not style and xml.attr(p, "text:style-name") or nil)
   for _, key in ipairs(paras.LAYOUT) do
     if out[key] and paras.measure(key, out[key]) == paras.measure(key, base[key] or (key == "line" and "single" or "0cm")) then
       out[key] = nil
@@ -692,7 +693,9 @@ local function read_para(ctx, p)
       if sp.text ~= "" then
         break
       end
-    elseif sp.object and sp.visible then
+    elseif sp.text and sp.explicit and sp.text ~= "" then -- (<text:s/>: a space of its own, and those before it)
+      break
+    elseif sp.object and sp.visible or sp.line_break then -- (a space before a line break: its own)
       break
     end
   end
@@ -770,6 +773,26 @@ function M.integrity(ctx)
     for _, c in ipairs(el.children or {}) do
       if c.tag then
         stack[#stack + 1] = c
+      end
+    end
+  end
+  -- (a style named that neither part defines: formatting lost, a file LibreOffice repairs)
+  local defined = {}
+  for _, root in ipairs({ ctx.root, ctx.styles_doc }) do
+    for _, st in ipairs(xml.collect(root or {}, { ["style:style"] = true, ["text:list-style"] = true })) do
+      defined[xml.attr(st, "style:name") or ""] = true
+    end
+  end
+  local walk = { xml.find(ctx.root, "office:body") } -- (every element of the text, those inside others too)
+  while #walk > 0 do
+    local el = table.remove(walk)
+    local name = el.attrs and (xml.attr(el, "text:style-name") or xml.attr(el, "table:style-name"))
+    if name and (el.tag == "text:p" or el.tag == "text:h" or el.tag == "text:span" or el.tag:match("^table:table")) and not defined[name] then
+      out["a style used that isn't defined"] = (out["a style used that isn't defined"] or 0) + 1
+    end
+    for _, c in ipairs(el.children or {}) do
+      if c.tag then
+        walk[#walk + 1] = c
       end
     end
   end
@@ -1303,6 +1326,24 @@ local function annotation_el(c, parent_name)
   return el
 end
 
+-- An automatic style taken out (nothing used it): forgotten wherever it was noted, so that no
+-- later edit is given it again by name (ctx.made: the styles made for a kind of formatting).
+forget_style = function(ctx, name, family)
+  for key, made in pairs(ctx.made or {}) do
+    if made == name then
+      ctx.made[key] = nil
+    end
+  end
+  for _, field in ipairs({ "auto_paras", "styles", "parent_style", "para_style_el", "style_attrs", "font_bases" }) do
+    if type(ctx[field]) == "table" then
+      ctx[field][name] = nil
+    end
+  end
+  if ctx.named then
+    ctx.named[(family or "") .. "|" .. name] = nil
+  end
+end
+
 -- A name for a new tracked change or comment that nothing in the document has: two changes of one
 -- id, and each would show the other's text.
 local function new_name(ctx, prefix)
@@ -1440,7 +1481,7 @@ local function set_para(ctx, p, want)
   local paras = require("neoffice.paras")
   local have = para_attrs(ctx, p)
   local auto = ctx.auto_paras[xml.attr(p, "text:style-name") or ""]
-  local base = style_attrs(ctx, auto and xml.attr(auto, "style:parent-style-name") or xml.attr(p, "text:style-name"))
+  local base = style_attrs(ctx, auto and (xml.attr(auto, "style:parent-style-name") or nil) or not auto and xml.attr(p, "text:style-name") or nil)
   want = vim.deepcopy(want) -- (a value its style gives already: none of its own)
   for _, key in ipairs(paras.LAYOUT) do
     if want[key] and want[key] ~= "none" and paras.measure(key, want[key]) == paras.measure(key, base[key] or (key == "line" and "single" or "0cm")) then
@@ -2438,13 +2479,13 @@ local function hf_read(ctx, el)
       elseif c.tag == "draw:frame" then -- (an image in the line: as a character, in the package, not cropped)
         local kids = element_children(c)
         local image = kids[1] and kids[1].tag == "draw:image" and kids[1]
-        local href = image and xml.attr(image, "xlink:href")
+        local href = image and zip.part_path("", xml.attr(image, "xlink:href"), ctx.entries)
         for k = 2, #kids do
           if kids[k].tag ~= "svg:desc" and kids[k].tag ~= "svg:title" then
             image = nil
           end
         end
-        if not image or not href or href:match("^%a+:") or href:match("^%.%./") or xml.attr(c, "text:anchor-type") ~= "as-char"
+        if not image or not href or xml.attr(c, "text:anchor-type") ~= "as-char"
           or xml.attr(c, "fo:clip") then
           return false
         end
@@ -2699,7 +2740,11 @@ function M.set_header_footer(ctx, which, spec)
   for _, m in ipairs(targets) do
     local h = xml.child(m, HF_TAG[which])
     if not spec then
-      if h then
+      -- (even pages' or the first's own: kept, as the schema wants them, after one that shows nothing)
+      if h and (xml.child(m, HF_TAG[which] .. "-left") or xml.child(m, HF_TAG[which] .. "-first")) then
+        h.children = {}
+        xml.set_attr(h, "style:display", "false")
+      elseif h then
         xml.remove(h)
       end
     else
@@ -2807,7 +2852,7 @@ function M.set_sections(ctx, list)
     local name = xml.attr(m, "style:page-layout-name") or ""
     used_layouts[name] = (used_layouts[name] or 0) + 1
   end
-  local styles_auto = xml.find(ctx.styles_doc, "office:automatic-styles")
+  local styles_auto = hf_auto(ctx) -- (made if styles.xml has none)
   local function new_layout(layout) -- (a copy of a page layout, of its own)
     local copy = xml.copy(layout or xml.elem("style:page-layout"))
     local name, n = nil, 1
@@ -3392,7 +3437,7 @@ function M.set_table_format(ctx, tbl, set)
     local name, family = xml.attr(style, "style:name") or "", xml.attr(style, "style:family") or ""
     if family:match("^table") and name:match("^Neo%a+%d+$") and not used[name] then
       xml.remove(style)
-      ctx.named[family .. "|" .. name] = nil
+      forget_style(ctx, name, family)
     end
   end
   ctx.restyled = nil
@@ -3542,6 +3587,39 @@ function M.fix_grid(_, tbl)
   end
 end
 
+-- A space at the end of the paragraph, or before a line break, written as <text:s/>: ODF drops a
+-- plain one there, and the space with it.
+local MARKERS = { ["text:bookmark-end"] = true, ["text:bookmark-start"] = true, ["text:bookmark"] = true, ["office:annotation-end"] = true,
+  ["text:change-start"] = true, ["text:change-end"] = true, ["text:soft-page-break"] = true }
+local function last_space_kept(p)
+  local leaves = {}
+  local function walk(el)
+    for _, c in ipairs(el.children or {}) do
+      if c.text then
+        leaves[#leaves + 1] = c
+      elseif c.tag == "text:span" or c.tag == "text:a" then
+        walk(c)
+      elseif not MARKERS[c.tag] then
+        leaves[#leaves + 1] = c
+      end
+    end
+  end
+  walk(p)
+  for k, leaf in ipairs(leaves) do
+    local next_leaf = leaves[k + 1]
+    if leaf.text and leaf.text:sub(-1) == " " and (not next_leaf or next_leaf.tag == "text:line-break") then
+      local parent = leaf.parent
+      local at = parent and xml.index(leaf)
+      if parent and at then
+        leaf.text = leaf.text:sub(1, -2)
+        xml.append(parent, xml.elem("text:s"), at + 1)
+        if leaf.text == "" then
+          table.remove(parent.children, at)
+        end
+      end
+    end
+  end
+end
 function M.fill(ctx, p, block, pieces)
   -- (its break deleted, changes tracked: joined to the next paragraph in the file, see M.save)
   local mark = vim.iter(pieces):find(function(piece) return piece.paragraph_mark end)
@@ -3676,6 +3754,7 @@ function M.fill(ctx, p, block, pieces)
       end
     end
   end
+  last_space_kept(p)
 end
 
 -- Namespaces of the elements we may write; files from other tools don't always declare them.
@@ -3796,10 +3875,7 @@ function M.save(ctx, live)
       local name = style.tag == "style:style" and xml.attr(style, "style:name")
       if name and name:match("^Neo") and not used[name] then
         xml.remove(style)
-        ctx.auto_paras[name] = nil
-        if ctx.named then
-          ctx.named[(xml.attr(style, "style:family") or "") .. "|" .. name] = nil
-        end
+        forget_style(ctx, name, xml.attr(style, "style:family"))
       end
     end
   end

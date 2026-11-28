@@ -244,3 +244,22 @@ for _, ext in ipairs({ "docx", "odt" }) do
     end)
   end)
 end
+
+describe("a format in a new document, after a heading (plain paragraphs of no style of their own)", function()
+  for _, ext in ipairs({ "docx", "odt" }) do
+    it(ext .. ": is read back as written, not taken for its style's", function()
+      local H = dofile("tests/helpers.lua")
+      local path = vim.fn.tempname() .. "." .. ext
+      H.open(path)
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "# Introduction", "", "{align = justify, first = 0.5cm}+", "A.", "", "B." })
+      H.save()
+      H.reopen()
+      local lines = H.lines()
+      assert.truthy(vim.tbl_contains(lines, "<=> {first = 0.5cm}+"), table.concat(lines, "\n"))
+      vim.bo.modified = true
+      local before = H.bytes(path)
+      H.save()
+      assert.equals(before, H.bytes(path))
+    end)
+  end
+end)

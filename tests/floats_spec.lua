@@ -285,3 +285,28 @@ for _, ext in ipairs({ "docx", "odt" }) do
     end)
   end)
 end
+
+describe("floating right or centred, when the page changes", function()
+  for _, ext in ipairs({ "docx", "odt" }) do
+    it(ext .. ": a box and an image stay right, a centred one centred", function()
+      local H = dofile("tests/helpers.lua")
+      local neo = require("neoffice")
+      neo.config.page = true
+      local path = H.copy("rich." .. ext)
+      H.open(path)
+      local dot = vim.fn.fnamemodify("tests/fixtures/dot.png", ":p")
+      local n = #H.lines()
+      vim.api.nvim_buf_set_lines(0, n, n, false, { "", "::: {width = 5cm, float = right}", "In a box.", ":::", "",
+        "![](" .. dot .. "){width = 3cm, float = right}", "", "![](" .. dot .. "){width = 4cm, float = center}" })
+      H.reopen()
+      local r = require("neoffice.markup").header(H.lines()).page.row
+      vim.api.nvim_buf_set_lines(0, r - 1, r, false, { "page: {size = A4, margins = 2cm 3.5cm}" })
+      H.reopen()
+      neo.config.page = false
+      local text = table.concat(H.lines(), "\n")
+      assert.truthy(text:find("::: {width = 5cm, float = right}", 1, true), text)
+      assert.truthy(text:find("{width = 3cm, float = right}", 1, true), text)
+      assert.truthy(text:find("{width = 4cm, float = center}", 1, true), text)
+    end)
+  end
+end)

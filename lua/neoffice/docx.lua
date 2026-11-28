@@ -926,10 +926,53 @@ local function footnote_el(ctx, id) -- (by its id, as has() finds it: the first;
   end
   return el
 end
+-- (the text it shows: not a field's code, nor text deleted as a tracked change)
+local function shown_text(el)
+  if el.text then
+    return el.text
+  elseif el.tag == "w:instrText" or el.tag == "w:delText" or el.tag == "w:del" then
+    return ""
+  elseif el.tag == "w:tab" or el.tag == "w:br" then
+    return " "
+  end
+  local out = {}
+  for _, c in ipairs(el.children or {}) do
+    out[#out + 1] = shown_text(c)
+  end
+  return table.concat(out)
+end
 local function footnote_text(ctx, id)
   local note = footnote_el(ctx, id)
   local paras = note and xml.collect(note, { ["w:p"] = true }) or {}
-  return (table.concat(vim.tbl_map(xml.text, paras), " "):gsub("^%s+", ""))
+  return (table.concat(vim.tbl_map(shown_text, paras), " "):gsub("^%s+", ""))
+end
+-- Whether a footnote is a paragraph of text in one formatting (written again so, nothing lost):
+-- true and that formatting (its runs' w:rPr, or nil); false when it has more (fields, tracked
+-- changes, several paragraphs, words in another formatting, a link, an image).
+local function plain_footnote(note)
+  local paras = vim.tbl_filter(function(c) return c.tag ~= nil end, note.children)
+  if #paras ~= 1 or paras[1].tag ~= "w:p" then
+    return false
+  end
+  local key, rpr = nil, nil
+  for _, c in ipairs(paras[1].children) do
+    if c.tag == "w:r" and not xml.child(c, "w:footnoteRef") then
+      for _, e in ipairs(c.children) do
+        if e.tag and e.tag ~= "w:rPr" and e.tag ~= "w:t" and e.tag ~= "w:tab" then
+          return false
+        end
+      end
+      local own = xml.child(c, "w:rPr")
+      local k = own and xml.serialize(own) or ""
+      if key and k ~= key then
+        return false
+      end
+      key, rpr = k, own
+    elseif c.tag and c.tag ~= "w:r" and c.tag ~= "w:pPr" and c.tag ~= "w:proofErr" and c.tag ~= "w:bookmarkStart" and c.tag ~= "w:bookmarkEnd" then
+      return false
+    end
+  end
+  return true, rpr
 end
 
 -- The run that ends the field (fldChar begin ... end) starting at children[k], if in this paragraph.
@@ -989,7 +1032,7 @@ local function read_para(ctx, p)
     local target = blip and ctx.images[xml.attr(blip, "r:embed") or ""]
     local cx = tonumber(xml.attr(xml.find(el, "wp:extent") or {}, "cx") or "")
     local image = target and {
-      path = "word/" .. target, alt = doc_pr and vim.trim((xml.attr(doc_pr, "descr") or ""):gsub("%s+", " ")) or "",
+      path = target, alt = doc_pr and vim.trim((xml.attr(doc_pr, "descr") or ""):gsub("%s+", " ")) or "",
       width = cx and markup.width(cx / 360000) or nil,
     }
     if image then
@@ -1316,8 +1359,8 @@ function M.load(path)
     ctx.rel_ids[id] = true
     if type == REL .. "hyperlink" then
       ctx.links[id] = xml.attr(rel, "Target")
-    elseif type == REL .. "image" and not external then
-      ctx.images[id] = xml.attr(rel, "Target")
+    elseif type == REL .. "image" and not external then -- (a part of it: never a file outside it)
+      ctx.images[id] = zip.part_path("word", xml.attr(rel, "Target"), ctx.entries)
     end
   end
   local paras = {}
@@ -2513,6 +2556,27 @@ end
 
 local place_drawing -- (below)
 
+-- After the page changed (`before`: M.page as it was): the drawings floating right or centred, as
+-- offsets from the column (see place_drawing), moved to where right or centre now is.
+function M.realign_floats(ctx, before)
+  local now = M.page(ctx)
+  if math.abs(now.text - before.text) < 0.01 and math.abs(now.left - before.left) < 0.01 then
+    return
+  end
+  local floats = require("neoffice.floats")
+  for _, drawing in ipairs(xml.collect(ctx.root, { ["w:drawing"] = true })) do
+    local geo = M.drawing_geometry(drawing)
+    local place = geo and geo.h.rel == "column" and geo.h.offset and floats.classify(geo, before)
+    if place and not place.x and not place.place and (place.float == "right" or place.float == "center") then
+      local offset = place.float == "right" and now.text - geo.width or (now.text - geo.width) / 2
+      local el = xml.find(xml.child(xml.child(drawing, "wp:anchor"), "wp:positionH"), "wp:posOffset")
+      el.children = {}
+      xml.append(el, { text = tostring(math.floor(offset * EMU + 0.5)) })
+      ctx.dirty[M.MAIN] = true
+    end
+  end
+end
+
 -- What a drawing or object that neoffice doesn't edit is, to show it by name (⟦chart⟧): nil for
 -- others.
 local GRAPHICS = {
@@ -2921,11 +2985,10 @@ local function hf_image_of(ctx, name, drawing) -- (an image in the line: inline,
   local id = blip and xml.attr(blip, "r:embed")
   local rels = id and hf_rels(ctx, name)
   local rel = rels and has(rels, "Relationship", "Id", id)
-  local target = rel and xml.attr(rel, "TargetMode") ~= "External" and xml.attr(rel, "Target")
-  if not target or xml.find(inline, "a:srcRect") then
+  local path = rel and xml.attr(rel, "TargetMode") ~= "External" and zip.part_path("word", xml.attr(rel, "Target"), ctx.entries) -- (a part of it only)
+  if not path or xml.find(inline, "a:srcRect") then
     return nil
   end
-  local path = target:match("^/") and target:sub(2) or vim.fs.normalize("word/" .. target)
   local cx = tonumber(xml.attr(xml.find(inline, "wp:extent") or {}, "cx") or "")
   local doc_pr = xml.find(inline, "wp:docPr")
   return { path = path, alt = doc_pr and vim.trim((xml.attr(doc_pr, "descr") or ""):gsub("%s+", " ")) or "", width = cx and markup.width(cx / 360000) or nil }
@@ -3822,7 +3885,7 @@ end
 
 local FOOTNOTES_XML = '<w:footnotes xmlns:w="' .. NS.w .. '"><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>'
 
-local function footnote_body(note, text, model) -- (model: an existing footnote, to look like it)
+local function footnote_body(note, text, model, rpr) -- (model: an existing footnote, to look like it; rpr: its text's formatting)
   local first = model and xml.child(model, "w:p")
   local ppr = first and xml.child(first, "w:pPr")
   local ref = first and vim.iter(first.children):find(function(r) return xml.child(r, "w:footnoteRef") end)
@@ -3831,7 +3894,7 @@ local function footnote_body(note, text, model) -- (model: an existing footnote,
   })
   local t = xml.elem("w:t", { { "xml:space", "preserve" } }, { { text = " " .. text } })
   note.children = {}
-  xml.append(note, xml.elem("w:p", {}, { ppr and xml.copy(ppr), ref, xml.elem("w:r", {}, { t }) }))
+  xml.append(note, xml.elem("w:p", {}, { ppr and xml.copy(ppr), ref, xml.elem("w:r", {}, { rpr and xml.copy(rpr), t }) }))
 end
 
 -- The reference run of a footnote piece: the same footnote with new text, or a new one.
@@ -3841,15 +3904,24 @@ local function footnote_node(ctx, piece)
   ctx.dirty[FOOTNOTES] = true
   local note = original and has(notes, "w:footnote", "w:id", original.footnote.id)
   if note then
-    footnote_body(note, piece.text, note)
+    local plain, rpr = plain_footnote(note)
+    assert(plain, ("the footnote ^[%s...] has more than text in one formatting (italic words, a citation, a tracked change, "
+      .. "several paragraphs), which neoffice can't edit without losing it: edit it in Word or LibreOffice (u undoes the edit)"):format(piece.text:sub(1, 30)))
+    footnote_body(note, piece.text, note, rpr)
     piece.id = original.footnote.id
     return original.node
   end
-  local last, model = 0, nil -- (the highest id, and a footnote to copy the look of)
+  -- (the highest id, of those it has and those it had in this session: one deleted may come back
+  -- with undo; and a footnote to copy the look of)
+  local last, model = ctx.footnote_top or 0, nil
   for _, el in ipairs(xml.collect(notes, { ["w:footnote"] = true })) do
     local n = tonumber(xml.attr(el, "w:id")) or 0
     last, model = math.max(last, n), model or (n > 0 and el or nil)
   end
+  for gone in pairs(ctx.gone_footnotes or {}) do
+    last = math.max(last, tonumber(gone) or 0)
+  end
+  ctx.footnote_top = last + 1
   local id = tostring(last + 1)
   note = xml.append(notes, xml.elem("w:footnote", { { "w:id", id } }))
   footnote_body(note, piece.text, model)
@@ -4162,12 +4234,18 @@ function M.fill(ctx, p, block, pieces)
         end
       elseif piece.object or del then
         if piece.note and not has(part(ctx, FOOTNOTES) or {}, "w:footnote", "w:id", piece.note.id) then
-          -- (a footnote deleted by a save and brought back by undo: written again)
+          -- (a footnote deleted by a save and brought back by undo: written again, as it was; its id
+          -- no other's, as new ones never take one used in this session: see footnote_node)
           local notes = xml.find(part(ctx, FOOTNOTES, FOOTNOTES_XML), "w:footnotes")
-          local model = vim.iter(xml.collect(notes, { ["w:footnote"] = true })):find(function(el)
-            return (tonumber(xml.attr(el, "w:id")) or 0) > 0
-          end)
-          footnote_body(xml.append(notes, xml.elem("w:footnote", { { "w:id", piece.note.id } })), piece.note.text, model)
+          local gone = ctx.gone_footnotes and ctx.gone_footnotes[piece.note.id]
+          if gone then
+            xml.append(notes, xml.copy(gone))
+          else
+            local model = vim.iter(xml.collect(notes, { ["w:footnote"] = true })):find(function(el)
+              return (tonumber(xml.attr(el, "w:id")) or 0) > 0
+            end)
+            footnote_body(xml.append(notes, xml.elem("w:footnote", { { "w:id", piece.note.id } })), piece.note.text, model)
+          end
           ctx.footnote_ids[piece.note.id], ctx.dirty[FOOTNOTES] = true, true
         end
         xml.append(p, piece.object or del.node)
@@ -4581,6 +4659,8 @@ function M.save(ctx, live)
     for id in pairs(ctx.footnote_ids) do
       local note = not used[id] and has(notes, "w:footnote", "w:id", id)
       if note then
+        ctx.gone_footnotes = ctx.gone_footnotes or {} -- (as it was: brought back whole by undo, see M.fill)
+        ctx.gone_footnotes[id] = xml.copy(note)
         xml.remove(note)
         ctx.footnote_ids[id], ctx.dirty[FOOTNOTES] = nil, true
       end

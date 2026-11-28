@@ -373,3 +373,122 @@ describe("marks that close nothing", function()
     end)
   end
 end)
+
+describe("found in a review (2026-11-28)", function()
+  local H = dofile("tests/helpers.lua")
+  local zip = require("neoffice.zip")
+  local markup = require("neoffice.markup")
+  local api = vim.api
+  local function said_by(fn)
+    local said, notify = {}, vim.notify
+    vim.notify = function(m) said[#said + 1] = m end
+    local ok, err = pcall(fn)
+    vim.notify = notify
+    assert(ok, err)
+    return table.concat(said, "\n")
+  end
+
+  it("a ! right before a link stays a !: never an image of the link's address", function()
+    for _, before in ipairs({ "C++ is great!", "use ==x== now!", "x ~~y~~ z!", "a\\!" }) do -- (text, then a link: as written)
+      local line = markup.render({ { text = before }, { text = "link", link = "http://e.org" }, { text = " and C++ too" } }, {})
+      local _, chars = markup.parse(line)
+      for _, c in ipairs(chars) do
+        assert.is_nil(c.image, line)
+      end
+      assert.truthy(markup.same(line, { { text = before }, { text = "link", link = "http://e.org" }, { text = " and C++ too" } }), line)
+    end
+    for _, ext in ipairs({ "docx", "odt" }) do
+      local path = H.copy("rich." .. ext)
+      H.open(path)
+      H.set(12, "Path C:\\\\.b\\![the link](https://example.org) end.")
+      H.reopen()
+      H.replace(12, "end", "fin")
+      local said = said_by(H.reopen)
+      assert.is_nil(said:find("failed", 1, true), said)
+      assert.truthy(H.paras()[12]:find("![the link](https://example.org) fin.", 1, true), H.paras()[12])
+    end
+  end)
+
+  it("marks around nothing (****, ++++, [](url)) are characters, never dropped", function()
+    local path = H.copy("rich.docx")
+    H.open(path)
+    H.set(12, "Rating: **** and ++++ and see [](http://x) here")
+    H.reopen()
+    assert.equals("Rating: \\*\\*\\*\\* and ++++ and see \\[](http://x) here", H.paras()[12])
+  end)
+
+  it("odt: spaces at the end of a paragraph, and before a line break, are kept", function()
+    local path = H.copy("rich.odt")
+    H.open(path)
+    for _, text in ipairs({ "a ", "a  " }) do
+      H.set(12, text)
+      H.reopen()
+      assert.equals(text, H.lines()[H.row(12)])
+    end
+    local r = H.row(12)
+    api.nvim_buf_set_lines(0, r - 1, r, false, { "a \\", "b" })
+    H.reopen()
+    assert.same({ "a \\", "b" }, vim.list_slice(H.lines(), r, r + 1))
+  end)
+
+  it("odt: a formatting taken away then given again has a style the file defines", function()
+    local path = H.copy("rich.odt")
+    H.open(path)
+    local n = #H.paras()
+    H.replace(n, "paragraph", "**paragraph**")
+    H.save()
+    H.replace(n, "**paragraph**", "paragraph")
+    H.save()
+    H.replace(n, "paragraph", "**paragraph**")
+    H.reopen()
+    assert.truthy(H.paras()[n]:find("**paragraph**", 1, true), H.paras()[n])
+  end)
+
+  it("odt: emptying the header keeps even pages' own, and the file valid", function()
+    require("neoffice").config.page = true
+    local path = H.copy("rich.odt", function(name, text)
+      if name ~= "styles.xml" then
+        return text
+      end
+      return (text:gsub('(<style:master%-page style:name="Standard"[^>]*)/>', "%1><style:header><text:p>RIGHT</text:p></style:header><style:header-left><text:p>LEFT</text:p></style:header-left></style:master-page>", 1))
+    end)
+    H.open(path)
+    local r = markup.header(H.lines()).header.row
+    api.nvim_buf_set_lines(0, r - 1, r, false, { "header:" })
+    H.reopen()
+    require("neoffice").config.page = false
+    local master = zip.read(path, "styles.xml"):match("<style:master%-page.-</style:master%-page>")
+    assert.truthy(master:find('<style:header style:display="false"/><style:header-left><text:p>LEFT</text:p></style:header-left>', 1, true), master)
+  end)
+
+  it("odt: the page changed in a file whose styles.xml has no automatic styles", function()
+    require("neoffice").config.page = true
+    local path = H.copy("rich.odt", function(name, text)
+      if name ~= "styles.xml" then
+        return text
+      end
+      return (text:gsub("<office:automatic%-styles>.-</office:automatic%-styles>", ""):gsub("<office:automatic%-styles/>", ""):gsub(' style:page%-layout%-name="[^"]*"', ""))
+    end)
+    H.open(path)
+    local r = markup.header(H.lines()).page.row
+    api.nvim_buf_set_lines(0, r - 1, r, false, { "page: {size = A4, margins = 3cm}" })
+    local said = said_by(H.reopen)
+    require("neoffice").config.page = false
+    assert.is_nil(said:find("failed", 1, true), said)
+    assert.truthy(H.lines()[2]:find("A4", 1, true), H.lines()[2])
+  end)
+
+  it("odt: completing a font name works where runs have no properties of their own", function()
+    local path = H.copy("rich.odt")
+    H.open(path)
+    local buf = api.nvim_get_current_buf()
+    assert(vim.wait(2000, function() return #vim.lsp.get_clients({ bufnr = buf, name = "neoffice_ls" }) > 0 end))
+    local r = H.row(12)
+    api.nvim_buf_set_lines(0, r - 1, r, false, { "[x]{font=" })
+    local params = { textDocument = { uri = vim.uri_from_bufnr(buf) }, position = { line = r - 1, character = #"[x]{font=" } }
+    local results = vim.lsp.buf_request_sync(buf, "textDocument/completion", params, 2000) or {}
+    for _, res in pairs(results) do
+      assert.is_nil(res.err, vim.inspect(res.err))
+    end
+  end)
+end)

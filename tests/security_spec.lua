@@ -172,3 +172,84 @@ describe("LibreOffice's profiles", function()
     assert.same(stamp, vim.uv.fs_stat(file).mtime)
   end)
 end)
+
+describe("a document's images", function()
+  local api = vim.api
+  local function hostile(ext, outside)
+    local path = H.copy("rich." .. ext, function(name, text)
+      if name == "content.xml" then
+        return (text:gsub('xlink:href="Pictures/[^"]*"', 'xlink:href="' .. outside .. '"'))
+      end
+      return text
+    end)
+    if ext == "docx" then
+      local rels = zip.read(path, "word/_rels/document.xml.rels"):gsub('Target="media/rId21.png"', 'Target="../../../../../../../../../..' .. outside .. '"')
+      zip.write(path, { ["word/_rels/document.xml.rels"] = rels })
+    end
+    return path
+  end
+  for _, ext in ipairs({ "docx", "odt" }) do
+    it(ext .. ": one whose file is outside the document is never read from disk, edited around or moved", function()
+      local secret = vim.fn.tempname() .. ".jpg" -- (a picture the document hasn't)
+      vim.uv.fs_copyfile(H.FIXTURES .. "square.jpg", secret)
+      local path = hostile(ext, secret)
+      H.open(path)
+      for _, l in ipairs(H.lines()) do -- (not shown as an image of that file, by any path)
+        assert.is_nil(l:find(vim.fs.basename(secret), 1, true), l)
+      end
+      local r
+      for k, l in ipairs(H.lines()) do
+        if l:find("An image", 1, true) then
+          r = k
+        end
+      end
+      local line = H.lines()[r]
+      api.nvim_buf_set_lines(0, r - 1, r, false, {}) -- (moved to the end, and edited)
+      local n = api.nvim_buf_line_count(0)
+      api.nvim_buf_set_lines(0, n, n, false, { "", line .. " More." })
+      H.save()
+      for name in pairs(zip.list(path)) do
+        assert.is_false(zip.read(path, name) == H.bytes(secret), name)
+      end
+    end)
+  end
+
+  it("typed: a device or a huge file isn't read (not hung, not out of memory)", function()
+    local path = H.copy("rich.docx")
+    H.open(path)
+    local n = api.nvim_buf_line_count(0)
+    api.nvim_buf_set_lines(0, n, n, false, { "", "![](/dev/zero)" })
+    local before = H.bytes(path)
+    local said, notify = {}, vim.notify
+    vim.notify = function(m) said[#said + 1] = m end
+    H.save()
+    vim.notify = notify
+    assert.truthy(table.concat(said, "\n"):find("not an image file: /dev/zero", 1, true), table.concat(said, "\n"))
+    assert.equals(before, H.bytes(path))
+  end)
+end)
+
+describe("a document's text", function()
+  it("never sets options as a modeline would", function()
+    local path = H.copy("rich.docx", function(name, text)
+      if name == "word/document.xml" then
+        return (text:gsub("<w:sectPr", '<w:p><w:r><w:t xml:space="preserve">vim: set textwidth=33 foldcolumn=7 :</w:t></w:r></w:p><w:sectPr', 1))
+      end
+      return text
+    end)
+    local was = vim.o.modeline
+    vim.o.modeline = true
+    vim.cmd.edit(path)
+    vim.o.modeline = was
+    assert.equals(0, vim.bo.textwidth)
+    assert.equals("0", vim.wo.foldcolumn)
+  end)
+end)
+
+describe("writing beside the file", function()
+  it("never follows a link put there beforehand: each name is new, random", function()
+    local a, b = zip.temp_name("/x/doc.docx"), zip.temp_name("/x/doc.docx")
+    assert.truthy(a:match("^/x/doc%.docx%.neoffice~%x+$"), a)
+    assert.are_not.equal(a, b)
+  end)
+end)

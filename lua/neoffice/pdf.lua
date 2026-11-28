@@ -111,8 +111,8 @@ local function convert_alone(src, dst, on_done)
     if r.code ~= 0 or not vim.uv.fs_stat(out) then
       return on_done(false, "LibreOffice (soffice) couldn't convert it")
     end
-    local part = vim.fn.fnamemodify(dst, ":h") .. "/." .. vim.fn.fnamemodify(dst, ":t") .. ".neoffice-part"
-    local ok = vim.uv.fs_copyfile(out, part) and os.rename(part, dst)
+    local part = require("neoffice.zip").temp_name(vim.fn.fnamemodify(dst, ":h") .. "/." .. vim.fn.fnamemodify(dst, ":t"))
+    local ok = vim.uv.fs_copyfile(out, part, { excl = true }) and os.rename(part, dst)
     os.remove(out)
     os.remove(part)
     on_done(ok and true or false, ok and math.floor((vim.uv.hrtime() - t0) / 1e6) or "couldn't write " .. dst)

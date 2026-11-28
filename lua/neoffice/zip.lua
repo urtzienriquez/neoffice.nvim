@@ -179,8 +179,18 @@ function M.read(path, entry)
     return nil
   end
   -- "[" is a wildcard for unzip, so "[Content_Types].xml" needs escaping
-  local r = vim.system({ "unzip", "-p", path, (entry:gsub("%[", "[[]")) }):wait()
-  return r.code == 0 and r.stdout ~= "" and r.stdout or nil
+  local pattern = (entry:gsub("%[", "[[]"))
+  -- (its size as the archive says it, first: never more unpacked than any part may be)
+  local listed = vim.system({ "unzip", "-l", path, pattern }):wait()
+  local size = listed.code == 0 and tonumber((listed.stdout or ""):match("\n%-+[^\n]*\n%s*(%d+)%s"))
+  if not size then
+    return nil
+  end
+  assert(size <= M.MAX_ENTRY, ("a part of the file (%s) says it is too big unpacked: the file is damaged or made up"):format(entry))
+  local r = vim.system({ "unzip", "-p", path, pattern }):wait()
+  assert(r.code <= 1, ("a part of the file (%s) can't be read (a wrong checksum?): the file is damaged"):format(entry))
+  assert(#(r.stdout or "") <= M.MAX_ENTRY, ("a part of the file (%s) is too big unpacked: the file is damaged or made up"):format(entry))
+  return r.stdout ~= "" and r.stdout or nil
 end
 
 function M.list(path)
@@ -297,13 +307,21 @@ local function bytes_of(path)
   f:close()
   return data
 end
+-- A name for a file written next to `target` before it takes its place: of its own (random, so no
+-- one can have put a link there beforehand), made by write_file only if nothing has it.
+local function temp_name(target)
+  local bytes = vim.uv.random(8) or tostring(vim.uv.hrtime())
+  return ("%s.neoffice~%s"):format(target, (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end)))
+end
+M.temp_name = temp_name
 local function write_file(path, data) -- (all of it, or an error: a full disk shows when closing too)
-  local f, err = io.open(path, "wb")
-  if not f then
+  local fd, err = vim.uv.fs_open(path, "wx", 420) -- (made new: never a file or link already there)
+  if not fd then
     error(("could not write %s: %s"):format(path, err or "?"))
   end
-  local ok, werr = f:write(data)
-  local closed, cerr = f:close()
+  local written, werr = vim.uv.fs_write(fd, data, 0)
+  local ok = written == #data
+  local closed, cerr = vim.uv.fs_close(fd)
   if not ok or not closed then
     os.remove(path)
     error(("could not write %s: %s"):format(path, werr or cerr or "?"))
@@ -314,7 +332,7 @@ end
 function M.copy(path, target)
   target = real(target)
   local data = assert(bytes_of(path), "could not read " .. path)
-  local tmp = target .. ".neoffice~"
+  local tmp = temp_name(target)
   write_file(tmp, data)
   put(tmp, target, function(file)
     local back = bytes_of(file)
@@ -356,7 +374,7 @@ function M.write(path, entries, target)
     end
     return
   end
-  local tmp = target .. ".neoffice~"
+  local tmp = temp_name(target)
   local ok, bytes = pcall(rebuilt, path, entries)
   if ok and bytes then
     write_file(tmp, bytes)
@@ -372,7 +390,7 @@ function M.write(path, entries, target)
     f:close()
     names[#names + 1] = name
   end
-  assert(vim.uv.fs_copyfile(path, tmp))
+  assert(vim.uv.fs_copyfile(path, tmp, { excl = true }))
   local r = vim.system({ "zip", "-q", "-X", "-nw", tmp, unpack(names) }, { cwd = dir }):wait()
   vim.fn.delete(dir, "rf")
   if r.code ~= 0 then
@@ -392,6 +410,30 @@ function M.write(path, entries, target)
     end
     return true
   end)
+end
+
+-- A path a document gives (a relationship's target, an image's href), relative to the folder `dir`
+-- of the package ("word", or "" for its root), as the name of one of its parts: nil when it leaves
+-- the package (absolute on disk, "../" above its root, "~", a URL) or `entries` (the package's parts)
+-- hasn't it. Never a file outside the document, whatever the document says.
+function M.part_path(dir, target, entries)
+  if type(target) ~= "string" or target == "" or target:match("^%a[%w+.-]*:") or target:find("\\", 1, true) or target:find("%z") then
+    return nil
+  end
+  local parts = {}
+  local path = target:sub(1, 1) == "/" and target:sub(2) or ((dir ~= "" and dir .. "/" or "") .. target)
+  for seg in path:gmatch("[^/]+") do
+    if seg == ".." then
+      if #parts == 0 then
+        return nil
+      end
+      parts[#parts] = nil
+    elseif seg ~= "." then
+      parts[#parts + 1] = seg
+    end
+  end
+  local name = table.concat(parts, "/")
+  return entries[name] and name or nil
 end
 
 return M

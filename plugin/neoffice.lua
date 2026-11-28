@@ -20,6 +20,7 @@ api.nvim_create_autocmd("BufReadCmd", {
   group = group,
   pattern = pattern,
   callback = function(ev)
+    vim.bo[ev.buf].modeline = false -- (a document's text never sets options: "vim: set ..." is text)
     require("neoffice").open(ev.buf, ev.match)
   end,
 })

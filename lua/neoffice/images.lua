@@ -215,6 +215,7 @@ end
 
 -- PNG bytes of an image of the document (as written in the buffer), if it is ready: if not, it is
 -- read and converted in the background, and shown when it is (nil meanwhile).
+M.MAX_PREVIEW = 50 * 1048576 -- (an image shown: 50 MB at most)
 local function png(buf, path, crop)
   local doc = require("neoffice").docs[buf]
   local inside = doc.ctx.entries[path]
@@ -226,18 +227,17 @@ local function png(buf, path, crop)
   if cache[key] == nil and not pending[key] then
     pending[key] = true
     local ext = (path:match("%.(%w+)$") or ""):lower()
-    if inside then
-      vim.system({ "unzip", "-p", doc.base, path }, {}, function(r)
-        vim.schedule(function()
-          if r.code == 0 and r.stdout and #r.stdout > 0 then
-            M.preview(r.stdout, ext, function(data) done(key, data) end, crop)
-          else
-            done(key, nil)
-          end
-        end)
+    if inside then -- (through zip.read: its size and checksum checked, as every part's)
+      vim.schedule(function()
+        local ok, data = pcall(require("neoffice.zip").read, doc.base, path)
+        if ok and data and #data > 0 and #data <= M.MAX_PREVIEW then
+          M.preview(data, ext, function(png_data) done(key, png_data) end, crop)
+        else
+          done(key, nil)
+        end
       end)
-    else
-      local data = stat and read(file)
+    else -- (a file, of an image's size: not a device, a pipe, a folder)
+      local data = stat and stat.type == "file" and stat.size <= M.MAX_PREVIEW and read(file)
       if data then
         M.preview(data, ext, function(png_data) done(key, png_data) end, crop)
       else
