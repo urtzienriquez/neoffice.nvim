@@ -32,9 +32,10 @@ M.config = {
   styles = true, -- the document's paragraph styles, at its top ("---" / "styles:" / "  Normal: {...}" / "---")
   page = true, -- its page settings: at its top ("page: {size = A4, margins = 2.5cm}"), and where a section starts ("\\newpage {orientation = landscape}")
   images = true, -- show images in the buffer (needs Neovim's vim.ui.img and a terminal that supports it)
-  -- citations from .bib files ("[@key]", see cite.lua): { style = "apa" (a CSL style's name or file;
-  -- the document's Zotero preferences say first), bib_files = { "~/library.bib" } (else citeref's;
-  -- and those beside the document), styles = "~/csl" (where styles are, besides Zotero's) }
+  -- citations from .bib files ("[@key]", see cite.lua): { style = "apa" (a CSL style's name or file,
+  -- for documents that name none: "citations: ..." at the top says theirs), bib_files = {
+  -- "~/library.bib" } (else citeref's; and those beside the document), styles = "~/csl" (a folder of
+  -- styles, or a list of them: before Zotero's and neoffice's own, styles/) }
   citations = nil,
   lsp = true, -- a language server for documents: headings as symbols (gO), folding, hover on comments
   comment_text = false, -- each comment's author and text at the end of its line (:Neoffice comments text)
@@ -1778,7 +1779,8 @@ end
 -- setup()'s (citations.style); nil: pandoc's own.
 -- (each style the document names, the first found: its Zotero preferences'; a document pandoc made,
 -- as manuscript.nvim's exports, the one it says it formatted them in, its "csl" property, that file
--- beside the document or that style; setup()'s then. Named, and none found: nil, and the first's name.)
+-- beside the document or that style; setup()'s then. Named, and none found: nil, and the first's name.
+-- Third: whether it is the document's own, not setup()'s.)
 local function cite_style(fmt, ctx, path)
   local cite = require("neoffice.cite")
   local named = {}
@@ -1792,14 +1794,15 @@ local function cite_style(fmt, ctx, path)
     end
     named[#named + 1] = (vim.fs.basename(csl):gsub("%.csl$", ""))
   end
+  local own = #named
   named[#named + 1] = (M.config.citations or {}).style
-  for _, style in ipairs(named) do
+  for k, style in ipairs(named) do
     local file = cite.style_file(style)
     if file then
-      return file, style
+      return file, style, k <= own
     end
   end
-  return nil, named[1]
+  return nil, named[1], own > 0
 end
 
 local function find_captions(paras)
@@ -2074,7 +2077,11 @@ local function open(buf, path)
     doc.tracking = ctx.tracking or false
   end
   if fmt.citations then -- (its citations as written: formatted again only when they change, see M.save)
-    ctx.cite_sig = require("neoffice.cite").signature(fmt.citations(ctx), (cite_style(fmt, ctx, path)))
+    local fields = fmt.citations(ctx)
+    local csl, style, own = cite_style(fmt, ctx, path)
+    ctx.cite_sig = require("neoffice.cite").signature(fields, csl)
+    -- (the style they are in, at the top: "citations: apa", when the document names one or has any)
+    ctx.cite_style_shown = (own or #fields > 0) and (require("neoffice.cite").style_name(style) or "chicago-author-date") or nil
   end
   doc.protection = protection
   if protection == "tracked" then -- (whatever setup() says)
@@ -2430,7 +2437,7 @@ local function open(buf, path)
   end
   doc.header = nil
   if page_line and not (M.config.styles ~= false and doc.fmt.style_of) then
-    vim.list_extend(lines, markup.render_header(nil, page_line, doc.hf))
+    vim.list_extend(lines, markup.render_header(nil, page_line, doc.hf, ctx.cite_style_shown))
     lines[#lines + 1] = ""
   end
   if M.config.styles ~= false and doc.fmt.style_of and last_text > 0 then
@@ -2461,7 +2468,7 @@ local function open(buf, path)
     for _, entry in ipairs(shown) do
       doc.header[entry.name:lower()] = entry
     end
-    vim.list_extend(lines, markup.render_header(shown, page_line, doc.hf))
+    vim.list_extend(lines, markup.render_header(shown, page_line, doc.hf, ctx.cite_style_shown))
     lines[#lines + 1] = ""
   end
   local section_rows = {}
@@ -2883,6 +2890,13 @@ local function decorate_rows(buf, doc, lines, s, e, paras, header, number, fresh
           end
           c = line:find("\\", c + 1, true)
         end
+      end
+    elseif r > 1 and r < header.last and line:match("^citations:") then -- (the citations' style: as a header's line, its name a string)
+      api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, 0, { end_col = 9, hl_group = yaml_query() and "@property.yaml" or "NeofficeStyleName", priority = 150 })
+      api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, 9, { end_col = 10, hl_group = yaml_query() and "@punctuation.delimiter.yaml" or "NeofficeMark", priority = 150 })
+      local text_at = line:find("%S", 11) or #line + 1
+      if text_at <= #line then
+        api.nvim_buf_set_extmark(buf, NS_DECOR, r - 1, text_at - 1, { end_col = #line, hl_group = yaml_query() and "@string.yaml" or "Normal", priority = 150 })
       end
     elseif line ~= "---" and yaml_line(buf, r, line) then -- (as an R Markdown file's YAML: see yaml_line)
     elseif line:match("^%s*#") then -- (a comment, as in YAML)
@@ -4311,7 +4325,7 @@ function M.save(buf, target)
     end
     local restore = checkpoint(ctx, notes)
     local integrity_after
-    local cite_handles, cite_sig -- (the citations formatted in this save, what they now are: kept after it, see below)
+    local cite_handles, cite_sig, style_now -- (the citations formatted in this save, what they now are, their style if it changed: kept after it, see below)
     local tocs_now, new_tocs, heading_key = {}, {}, doc.heading_key -- (tables of contents...: kept, new ones; the headings: see below)
     local written, failure = pcall(function()
     -- the styles first (what the paragraphs are written against); those whose look changed (also
@@ -4677,6 +4691,22 @@ function M.save(buf, target)
     if doc.fmt.unique_drawings then
       doc.fmt.unique_drawings(ctx)
     end
+    -- the citations' style, as the top's line says it ("citations: apa"): if it changed, the
+    -- document's Zotero preferences say it (the rest of them as they were), and so its citations
+    -- are formatted again in it, below; a line deleted: as it was
+    local top_cites = doc.fmt.set_zotero_prefs and (markup.header(api.nvim_buf_get_lines(buf, 0, -1, false)) or {}).citations
+    if top_cites and top_cites.text ~= (ctx.cite_style_shown or "") then
+      local cite = require("neoffice.cite")
+      local want, row = top_cites.text, top_cites.row
+      assert(want ~= "", ("line %d: write the citations' style after citations: (apa, nature, ieee...)"):format(row))
+      local file = cite.style_file(want)
+      assert(file, ("line %d: no citation style %s, in citations.styles (setup()), Zotero's styles folder or neoffice's (%s)")
+        :format(row, want, table.concat(vim.tbl_map(function(f) return (vim.fs.basename(f):gsub("%.csl$", "")) end, vim.fn.glob(cite.BUNDLED .. "/*.csl", true, true)), ", ")))
+      local head = table.concat(vim.fn.readfile(file, "", 40), "\n")
+      assert(not head:find('class="note"', 1, true), ("line %d: %s puts citations in footnotes, which isn't supported yet: choose an author-date or numbered style"):format(row, want))
+      doc.fmt.set_zotero_prefs(ctx, cite.prefs_with_style(doc.fmt.zotero_prefs(ctx), want, doc.fmt.ZOTERO_FIELD_TYPE))
+      style_now = want
+    end
     -- the citations formatted again (all together: their numbers, "2020a"...), and the bibliography,
     -- when they or the style changed since it was written
     if doc.fmt.citations then
@@ -4782,6 +4812,9 @@ function M.save(buf, target)
     end
     if cite_sig then
       ctx.cite_sig = cite_sig
+    end
+    if style_now then -- (written: what the top's line is compared with from now on)
+      ctx.cite_style_shown = style_now
     end
     for _, data in pairs(cite_handles and doc.object or {}) do -- (citations formatted again: as they now are)
       local cid

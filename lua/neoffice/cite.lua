@@ -274,8 +274,33 @@ end
 
 -- ── Styles ──────────────────────────────────────────────────────────────────
 
--- The CSL file of a style ("nature", "http://www.zotero.org/styles/nature", or a path): Zotero's
--- styles folder's, or citations.styles's; nil if none (pandoc's own: Chicago author-date).
+-- neoffice's own styles (styles/ in the plugin: the commonest, see its README), after yours.
+M.BUNDLED = (debug.getinfo(1, "S").source:sub(2):match("^(.*)/lua/neoffice/cite%.lua$") or ".") .. "/styles"
+
+-- The folders styles are looked for in, in order: citations.styles's (one or a list), Zotero's,
+-- neoffice's own.
+function M.style_dirs()
+  local cfg = require("neoffice").config.citations or {}
+  local dirs = {}
+  for _, dir in ipairs(type(cfg.styles) == "table" and cfg.styles or { cfg.styles }) do
+    dirs[#dirs + 1] = vim.fs.normalize(dir)
+  end
+  dirs[#dirs + 1] = vim.fs.normalize("~/Zotero/styles")
+  for _, dir in ipairs(vim.fn.glob("~/.zotero/zotero/*/zotero/styles", true, true)) do
+    dirs[#dirs + 1] = dir
+  end
+  dirs[#dirs + 1] = M.BUNDLED
+  return dirs
+end
+
+-- A style's name, as the top's line says it: "apa" for "http://www.zotero.org/styles/apa", for
+-- "~/journals/apa.csl".
+function M.style_name(style)
+  return style and (style:match("styles/([^/?#]+)$") or vim.fs.basename(style):gsub("%.csl$", "")) or nil
+end
+
+-- The CSL file of a style ("nature", "http://www.zotero.org/styles/nature", or a .csl file): in
+-- the first of M.style_dirs that has it; nil if none (pandoc's own: Chicago author-date).
 function M.style_file(style)
   if not style or style == "" then
     return nil
@@ -284,22 +309,45 @@ function M.style_file(style)
     return vim.fs.normalize(style)
   end
   local name = style:match("styles/([^/?#]+)$") or style
-  local cfg = require("neoffice").config.citations or {}
-  local dirs = vim.list_extend({ cfg.styles }, { "~/Zotero/styles" })
-  for _, dir in ipairs(vim.fn.glob("~/.zotero/zotero/*/zotero/styles", true, true)) do
-    dirs[#dirs + 1] = dir
+  if name:find("[/\\]") or name:match("^%.") then -- (a name, not a path out of the folders)
+    return nil
   end
-  for _, dir in pairs(dirs) do
-    local file = vim.fs.normalize(dir .. "/" .. name .. ".csl")
+  for _, dir in ipairs(M.style_dirs()) do
+    local file = dir .. "/" .. name .. ".csl"
     if vim.uv.fs_stat(file) then
       return file
     end
   end
 end
 
+-- The names of the styles there are (for completion, and to say which there are).
+function M.style_names()
+  local seen, out = {}, {}
+  for _, dir in ipairs(M.style_dirs()) do
+    for _, file in ipairs(vim.fn.glob(dir .. "/*.csl", true, true)) do
+      local name = vim.fs.basename(file):gsub("%.csl$", "")
+      if not seen[name] then
+        seen[name], out[#out + 1] = true, name
+      end
+    end
+  end
+  table.sort(out)
+  return out
+end
+
 -- Zotero's document preferences (Word's and LibreOffice's ZOTERO_PREF_n): the style's id.
 function M.style_of_prefs(data)
   return data and data:match('<style[^>]-id="([^"]+)"')
+end
+-- Zotero's preferences `old` (as M.prefs writes them) with the style `style` instead: the rest as
+-- they were.
+function M.prefs_with_style(old, style, field_type)
+  local new = M.prefs(style, field_type)
+  local id = new:match('<style[^>]-id="([^"]+)"')
+  if old and old:find('<style[^>]-id="[^"]*"') then
+    return (old:gsub('(<style[^>]-id=")[^"]*(")', function(a, b) return a .. id .. b end, 1))
+  end
+  return new
 end
 function M.prefs(style, field_type)
   local file = style and not style:match("^https?://") and M.style_file(style)

@@ -48,7 +48,8 @@ else in the file stays exactly as it was.
 - Citations from your .bib files, as in R Markdown: `[@smith2020]`, `[see @doe2019, p. 3]`, and
   `\bibliography`. Written as Zotero's Word and LibreOffice plugins write them (a collaborator's
   Zotero refreshes them), formatted by pandoc in the document's CSL style. Zotero isn't needed.
-  `[@doe2019]{.full}` is the reference in full, in place (a grant's list of publications).
+  `[@doe2019]{.full}` is the reference in full, in place (a grant's list of publications). The
+  style shows at the top, `citations: apa`, to change; common styles come with neoffice.
 - Footnotes (`^[note]`), images (`![alt](path){width = 50%}`, shown with `vim.ui.img`), equations
   as LaTeX (`$…$`, `$$…$$`, `.docx`), and fields and citations, shown as `⟦…⟧` and kept.
 - Comments: add, reply, resolve and delete, in a side panel.

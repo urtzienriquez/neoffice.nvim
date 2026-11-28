@@ -204,6 +204,16 @@ local function attribute_diagnostics(buf)
       add(hf.row, 0, #lines[hf.row], vim.lsp.protocol.DiagnosticSeverity.Error, "the " .. which .. ": " .. bad)
     end
   end
+  if header and header.citations and header.citations.text ~= "" then -- (the citations' style: one there is)
+    local cite, c = require("neoffice.cite"), header.citations
+    local file = cite.style_file(c.text)
+    local note = file and table.concat(vim.fn.readfile(file, "", 40), "\n"):find('class="note"', 1, true)
+    if not file or note then
+      add(c.row, 0, #lines[c.row], vim.lsp.protocol.DiagnosticSeverity.Error, not file
+        and ("no citation style %s, in citations.styles (setup()), Zotero's styles folder or neoffice's"):format(c.text)
+        or ("%s puts citations in footnotes, which isn't supported yet"):format(c.text))
+    end
+  end
   for r, line in ipairs(lines) do
     local sec = line:find("^\\newpage%s*{") and markup.section_line(line)
     if sec and sec.bad then
@@ -403,16 +413,25 @@ local function completion(buf, pos)
     end
     return items
   end
+  -- the citations' style ("citations: apa"): the styles there are
+  local style_typed = in_top and before:match("^citations:%s*(%S*)$")
+  if style_typed then
+    for _, name in ipairs(require("neoffice.cite").style_names()) do
+      add(name, #before - #style_typed, KIND.EnumMember, "a citation style (CSL)")
+    end
+    return items
+  end
   -- the top's own lines (not indented): those it hasn't yet
   if in_top and before:match("^%a*$") then
     local have = {}
-    for _, which in ipairs({ "header", "footer" }) do
+    for _, which in ipairs({ "header", "footer", "citations" }) do
       have[which] = header[which] ~= nil
     end
     have.page = header.page ~= nil
     for _, it in ipairs({ { "page", "page: {", "the page's settings: size, margins, line numbers" },
       { "header", "header: ", "the header: a line of text (\\page: the page's number)" },
-      { "footer", "footer: <|> \\page", "the footer: here the page's number, centred" } }) do
+      { "footer", "footer: <|> \\page", "the footer: here the page's number, centred" },
+      { "citations", "citations: ", "the citations' style: apa, nature, ieee..." } }) do
       if not have[it[1]] then
         add(it[1], 0, KIND.Property, it[3], it[2])
       end

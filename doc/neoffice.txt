@@ -564,11 +564,29 @@ Zotero itself isn't needed: it keeps your library, Better BibTeX the .bib.
   preferences' (a document a Zotero plugin made, or neoffice once it has
   citations) and, in a document pandoc made (manuscript.nvim's exports), the
   one pandoc formatted its citations in (its `csl` property: that file beside
-  the document, or that style); else `citations.style` (a CSL style by name,
-  found in Zotero's styles folder or `citations.styles`, or a .csl file),
-  else pandoc's (Chicago author-date). A style the document names that isn't
-  found: the save says so. Styles that put citations in footnotes aren't
-  supported yet.
+  the document, or that style); else `citations.style` in setup(); else
+  Chicago author-date. A style the document names that isn't found: the save
+  says so. Styles that put citations in footnotes aren't supported yet.
+  It shows at the top, with the page's line (|neoffice-pages|): >
+
+    citations: apa
+<
+  shown when the document names one or has citations. Type another and
+  write: the citations and the bibliography are formatted in it, and the
+  document's Zotero preferences say it (for Zotero's plugins too; the rest of
+  them as they were). A style there isn't stops the save, saying so;
+  deleting the line leaves the document's as it is. The language server
+  completes the names, and says when there is no such style.
+- Styles are CSL files, the ones Zotero, Mendeley and pandoc use; Zotero
+  isn't needed. A style's name is looked for in `citations.styles` (a
+  folder, or a list of them), Zotero's styles folder, then neoffice's own
+  (`styles/` in the plugin, CC BY-SA, see its README): apa,
+  chicago-author-date, harvard-cite-them-right, elsevier-harvard, nature,
+  science, ieee, nlm-citation-sequence (Vancouver),
+  american-medical-association, american-chemical-society,
+  modern-language-association, global-ecology-and-biogeography. Others: from
+  zotero.org/styles, or github.com/citation-style-language/styles, into a
+  folder of `citations.styles`. `citations.style` can also be a .csl file.
 - Typed with tracking on (|neoffice-changes|), a citation is a tracked
   insertion, as the words around it; one in someone else's tracked insertion
   stays in it.
@@ -1117,10 +1135,11 @@ setup() is optional. Every field is optional too; these are the defaults: >lua
     styles = true,         -- the styles at the top (|neoffice-styles|)
     page = true,           -- the page's settings and sections (|neoffice-pages|)
     citations = {          -- citations from .bib files (|neoffice-citations|)
-      style = "apa",       --   a CSL style (name or file); a document's Zotero
-                           --   preferences say first
+      style = "apa",       --   a CSL style (name or file) for documents that
+                           --   name none (citations: at the top says theirs)
       bib_files = { "~/Documents/library.bib" }, -- (else citeref's)
-      styles = nil,        --   a folder of .csl files (besides Zotero's)
+      styles = nil,        --   a folder of .csl files, or a list of them (before
+                           --   Zotero's and neoffice's own)
     },
     show_tabs = true,      -- show tabs as a faint →, non-breaking spaces as a faint · (|'list'|, in its windows only;
                            -- the Tab key types a tab, whatever 'expandtab' says; in a snippet,

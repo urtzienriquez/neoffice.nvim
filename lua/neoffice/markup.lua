@@ -280,7 +280,8 @@ end
 --     Heading 1: {font = Arial, size = 14pt, bold}
 --   ---
 -- { last = its last row, styles = { { row, name, text (in its braces), attrs, bad } } }, or nil.
--- (and the document's page settings: "page: {size = A4, margins = 2.5cm}", see pages.lua)
+-- (and the document's page settings: "page: {size = A4, margins = 2.5cm}", see pages.lua; its
+-- header's and footer's lines; and its citations' style, "citations: apa")
 function M.header(lines)
   local second, at = nil, 2 -- (its first line but comments: "# ...", as in YAML)
   while lines[at] and lines[at]:match("^%s*#") do
@@ -288,7 +289,7 @@ function M.header(lines)
   end
   second = lines[at] or ""
   if lines[1] ~= "---" or not (second:match("^styles:%s*$") or second:match("^page:") or second:match("^header:") or second:match("^footer:")
-    or second == "---" and at > 2) then
+    or second:match("^citations:") or second == "---" and at > 2) then
     return nil
   end
   local out = { styles = {} }
@@ -304,7 +305,11 @@ function M.header(lines)
     if not which then
       which, hf = l:match("^(footer):%s*(.-)%s*$")
     end
+    local citations = l:match("^citations:%s*(.-)%s*$")
     if l:match("^%s*#") then -- (a comment, as in YAML: inactive, as if deleted)
+      name = nil
+    elseif citations then -- (the style of its citations: "citations: apa", see cite.lua)
+      out.citations = { row = r, text = citations }
       name = nil
     elseif which then -- (the document's header, footer: their text, see M.hf_parse)
       out[which] = { row = r, text = hf }
@@ -426,7 +431,7 @@ function M.style_width(styles)
   end
   return width
 end
-function M.render_header(styles, page, hf) -- (styles: { { name, attrs, depth } }, in order, or nil; page: its attributes, written; hf: { header, footer }, their lines' text)
+function M.render_header(styles, page, hf, citations) -- (styles: { { name, attrs, depth } }, in order, or nil; page: its attributes, written; hf: { header, footer }, their lines' text; citations: their style's name)
   local width = M.style_width(styles)
   local lines = { "---" }
   if page then
@@ -436,6 +441,9 @@ function M.render_header(styles, page, hf) -- (styles: { { name, attrs, depth } 
     if hf and hf[which] then
       lines[#lines + 1] = which .. ": " .. hf[which]
     end
+  end
+  if citations then
+    lines[#lines + 1] = "citations: " .. citations
   end
   if styles then
     lines[#lines + 1] = "styles:"

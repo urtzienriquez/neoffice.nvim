@@ -446,6 +446,178 @@ describe("citations in a document pandoc made (as manuscript.nvim's exports)", f
   end
 end)
 
+describe("the citations' styles", function()
+  if not H.has_pandoc then
+    return
+  end
+  local refs = { doe2019 = { type = "book", title = "Vipera biology", author = { { family = "Doe", given = "John" } }, issued = { ["date-parts"] = { { 2019 } } }, publisher = "Press" } }
+
+  it("neoffice's own: each formats a citation and a bibliography (none puts them in footnotes)", function()
+    local files = vim.fn.glob(cite.BUNDLED .. "/*.csl", true, true)
+    assert.equals(12, #files)
+    for _, file in ipairs(files) do
+      local out = cite.format({ { items = { { key = "doe2019", prefix = "", suffix = "" } } } }, refs, file, true)
+      assert.truthy(cite.plain(out.texts[1]):find("[%w]"), file)
+      assert.truthy(cite.plain(out.bibliography[1]):find("Vipera", 1, true), file)
+      local name = vim.fs.basename(file):gsub("%.csl$", "")
+      assert.truthy(vim.fn.readfile(file, "", 40)[1]:find("<?xml", 1, true), file)
+      assert.truthy(table.concat(vim.fn.readfile(file), "\n"):find("creativecommons.org/licenses/by%-sa/3%.0"), file) -- (its license, in it)
+      assert.equals(name, cite.style_name("http://www.zotero.org/styles/" .. name))
+    end
+  end)
+
+  it("found yours first (setup()'s folders, one or several), then Zotero's, then neoffice's", function()
+    local mine = vim.fn.tempname()
+    vim.fn.mkdir(mine, "p")
+    vim.uv.fs_copyfile(H.FIXTURES .. "neoffice-test-numbers.csl", mine .. "/apa.csl")
+    neo.config.citations = { styles = { vim.fn.tempname(), mine } }
+    assert.equals(mine .. "/apa.csl", cite.style_file("apa")) -- (yours, of that name: over neoffice's)
+    assert.equals(cite.BUNDLED .. "/nature.csl", cite.style_file("http://www.zotero.org/styles/nature"):gsub("^.*/styles/", cite.BUNDLED .. "/")) -- (by Zotero's id)
+    local outside = vim.fn.tempname() -- (a style beside the folder: never by a name like a path, "../x/y")
+    vim.fn.mkdir(outside, "p")
+    vim.uv.fs_copyfile(H.FIXTURES .. "neoffice-test-numbers.csl", outside .. "/sneaky.csl")
+    assert.is_nil(cite.style_file("../" .. vim.fs.basename(outside) .. "/sneaky"))
+    assert.truthy(vim.tbl_contains(cite.style_names(), "ieee"))
+    neo.config.citations = nil
+    local home = vim.env.HOME -- (no Zotero: neoffice's own)
+    vim.env.HOME = vim.fn.tempname()
+    local ok, err = pcall(function()
+      assert.equals(cite.BUNDLED .. "/nature.csl", cite.style_file("nature"))
+      assert.equals(cite.BUNDLED .. "/global-ecology-and-biogeography.csl", cite.style_file("http://www.zotero.org/styles/global-ecology-and-biogeography"))
+    end)
+    vim.env.HOME = home
+    assert(ok, err)
+  end)
+
+  it("Zotero's preferences with another style: the rest of them as they were", function()
+    local old = '<data data-version="3" zotero-version="6.0"><session id="ab12"/><style id="http://www.zotero.org/styles/apa" locale="de-DE" hasBibliography="1"/><prefs><pref name="fieldType" value="Field"/><pref name="noteType" value="0"/></prefs></data>'
+    local new = cite.prefs_with_style(old, "nature", "Field")
+    assert.equals(old:gsub("styles/apa", "styles/nature"), new)
+  end)
+
+  for _, ext in ipairs({ "docx", "odt" }) do
+    describe(ext .. ", at the top (citations: apa)", function()
+      local path
+      before_each(function()
+        neo.config.page = true
+        path = H.copy("rich." .. ext)
+        vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", vim.fs.dirname(path) .. "/refs.bib")
+        H.open(path)
+      end)
+      after_each(function()
+        neo.config.page, neo.config.citations = false, nil
+      end)
+      local function plain()
+        local text = zip.read(path, H.MAIN[ext]):gsub("&quot;", '"'):gsub("&amp;", "&")
+        local json = text:match(ext == "odt" and 'reference%-mark%-start text:name="ZOTERO_ITEM CSL_CITATION (%b{})' or "ZOTERO_ITEM CSL_CITATION (%b{})")
+        return json and vim.json.decode(json).properties.plainCitation
+      end
+      local function top(name)
+        return vim.fn.index(H.lines(), name) + 1
+      end
+
+      it("shows the style they are in; another typed: formatted in it, the document's from then on", function()
+        assert.equals(0, top("citations: chicago-author-date")) -- (no citations, no style named: not shown)
+        local r = vim.fn.index(H.lines(), "Last paragraph.") + 1
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "Last paragraph [@doe2019]." })
+        H.reopen()
+        assert.truthy(top("citations: chicago-author-date") > 0, table.concat(H.lines(), "\n")) -- (pandoc's, as none is named)
+        assert.equals("(Doe and Roe 2019)", plain())
+        api.nvim_buf_set_lines(0, top("citations: chicago-author-date") - 1, top("citations: chicago-author-date"), false, { "citations: nature" })
+        H.reopen()
+        assert.truthy(top("citations: nature") > 0, table.concat(H.lines(), "\n"))
+        assert.equals("1", plain())
+        local hl = {} -- (its name as the header's)
+        for _, m in ipairs(api.nvim_buf_get_extmarks(0, -1, { top("citations: nature") - 1, 0 }, { top("citations: nature") - 1, 9 }, { details = true })) do
+          hl[#hl + 1] = m[4].hl_group
+        end
+        assert.truthy(vim.tbl_contains(hl, H.has_yaml and "@property.yaml" or "NeofficeStyleName"), vim.inspect(hl))
+        api.nvim_buf_set_lines(0, top("citations: nature") - 1, top("citations: nature"), false, { "citations: chicago-author-date" })
+        H.save() -- (back, without opening it again: as it says, not as it was when opened)
+        assert.equals("(Doe and Roe 2019)", plain())
+        api.nvim_buf_set_lines(0, top("citations: chicago-author-date") - 1, top("citations: chicago-author-date"), false, { "citations: nature" })
+        H.save()
+        assert.equals("1", plain())
+        local prefs = (ext == "docx" and zip.read(path, "docProps/custom.xml") or zip.read(path, "meta.xml")):gsub("&quot;", '"')
+        assert.truthy(prefs:find('style id="http://www.zotero.org/styles/nature"', 1, true)) -- (for Zotero's plugins too)
+        local before = H.bytes(path)
+        local r = top("citations: nature")
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "citations:" }) -- (emptied: not a style)
+        local said = said_by(H.save)
+        assert.truthy(said:find("write the citations' style after citations:", 1, true), said)
+        assert.equals(before, H.bytes(path))
+        api.nvim_buf_set_lines(0, r - 1, r, false, {}) -- (deleted: as it was)
+        H.save()
+        assert.equals(before, H.bytes(path))
+      end)
+
+      it("one there isn't, or that puts citations in footnotes: the save says so and changes nothing", function()
+        local notes = vim.fn.tempname()
+        vim.fn.mkdir(notes, "p")
+        vim.fn.writefile({ '<?xml version="1.0" encoding="utf-8"?>', '<style xmlns="http://purl.org/net/xbiblio/csl" class="note" version="1.0">', "<info><id>x</id></info>", "</style>" }, notes .. "/footnoted.csl")
+        neo.config.citations = { styles = notes }
+        local r = vim.iter(ipairs(H.lines())):find(function(_, l) return l:match("^page:") end) + 1 -- (after the page's line)
+        local before = H.bytes(path)
+        for _, case in ipairs({ { "citations: nowhere-to-be-found", "no citation style nowhere-to-be-found" }, { "citations: footnoted", "footnoted puts citations in footnotes" } }) do
+          api.nvim_buf_set_lines(0, r - 1, r - 1, false, { case[1] })
+          local said = said_by(H.save)
+          assert.truthy(said:find(case[2], 1, true), said)
+          assert.equals(before, H.bytes(path))
+          api.nvim_buf_set_lines(0, r - 1, r, false, {})
+        end
+      end)
+
+      it("completed by the language server, and one there isn't said there", function()
+        local buf = api.nvim_get_current_buf()
+        assert(vim.wait(2000, function() return #vim.lsp.get_clients({ bufnr = buf, name = "neoffice_ls" }) > 0 end))
+        local r = vim.iter(ipairs(H.lines())):find(function(_, l) return l:match("^page:") end) + 1 -- (after the page's line)
+        api.nvim_buf_set_lines(0, r - 1, r - 1, false, { "citations: na" })
+        local params = { textDocument = { uri = vim.uri_from_bufnr(buf) }, position = { line = r - 1, character = #"citations: na" } }
+        local labels = {}
+        for _, res in pairs(vim.lsp.buf_request_sync(buf, "textDocument/completion", params, 2000) or {}) do
+          for _, it in ipairs(res.result and (res.result.items or res.result) or {}) do
+            labels[#labels + 1] = it.label
+          end
+        end
+        assert.truthy(vim.tbl_contains(labels, "nature"), vim.inspect(labels))
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "citations: nowhere" })
+        local found
+        vim.wait(3000, function()
+          for _, d in ipairs(vim.diagnostic.get(buf)) do
+            found = found or d.message:find("no citation style nowhere", 1, true)
+          end
+          return found
+        end)
+        assert.truthy(found)
+      end)
+    end)
+
+    it(ext .. ": made by manuscript.nvim (pandoc, its csl Global Ecology and Biogeography's): its style, shown, without Zotero", function()
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ "---", "csl: global-ecology-and-biogeography.csl", "---", "", "First paragraph." }, dir .. "/in.md")
+      assert(vim.system({ "pandoc", dir .. "/in.md", "-o", dir .. "/doc." .. ext }):wait().code == 0)
+      vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", dir .. "/refs.bib")
+      neo.config.page, neo.config.styles = true, true -- (with the styles too, as usually)
+      local style_dirs = cite.style_dirs
+      cite.style_dirs = function() return { cite.BUNDLED } end -- (as with no Zotero)
+      local ok, err = pcall(function()
+        H.open(dir .. "/doc." .. ext)
+        assert.truthy(vim.tbl_contains(H.lines(), "citations: global-ecology-and-biogeography"), table.concat(H.lines(), "\n"))
+        local r = vim.fn.index(H.lines(), "First paragraph.") + 1
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "First paragraph [@doe2019]." })
+        local said = said_by(H.reopen)
+        assert.is_nil(said:find("isn't in", 1, true), said)
+      end)
+      cite.style_dirs = style_dirs
+      neo.config.page, neo.config.styles = false, false
+      assert(ok, err)
+      local text = zip.read(dir .. "/doc." .. ext, H.MAIN[ext])
+      assert.truthy(text:find(">(Doe &amp; Roe, 2019)<", 1, true) or text:find("(Doe &amp; Roe, 2019)", 1, true), "in its style: (Doe & Roe, 2019)")
+    end)
+  end
+end)
+
 describe("a citation moved with its paragraph (dd, p)", function()
   if not H.has_pandoc then
     return

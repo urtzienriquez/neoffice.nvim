@@ -457,3 +457,27 @@ describe("the top's highlighting, whatever a header's or footer's line says", fu
     assert.truthy(groups(style):find("Normal", 1, true), groups(style))
   end)
 end)
+
+describe("a footer whose XML is indented (as pandoc writes .odt files)", function()
+  if not H.has_pandoc then
+    return
+  end
+  it("is read as ODF reads it: its whitespace one space, none at its ends; saved unchanged as it was", function()
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ "First paragraph." }, dir .. "/in.md")
+    assert(vim.system({ "pandoc", dir .. "/in.md", "-o", dir .. "/doc.odt" }):wait().code == 0)
+    assert.truthy(zip.read(dir .. "/doc.odt", "styles.xml"):find("<text:page%-number[^>]*>%s*\n"), "pandoc's footer: indented") -- (what this is about)
+    neo.config.page = true
+    local ok, err = pcall(function()
+      H.open(dir .. "/doc.odt")
+      assert.truthy(vim.tbl_contains(H.lines(), "footer: <|> \\page"), table.concat(H.lines(), "\n"))
+      local before = H.bytes(dir .. "/doc.odt")
+      vim.bo.modified = true
+      H.save()
+      assert.equals(before, H.bytes(dir .. "/doc.odt"))
+    end)
+    neo.config.page = false
+    assert(ok, err)
+  end)
+end)

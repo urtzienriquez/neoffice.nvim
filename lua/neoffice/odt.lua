@@ -2465,7 +2465,20 @@ local function hf_read(ctx, el)
     return nil
   end
   local p, pieces = paras[1], {}
-  local function add(text, f)
+  local collapsed = true -- (after a space whitespace collapsed to, or at the start: no other there)
+  local function add(text, f, plain)
+    if plain then -- (its whitespace as ODF reads it, also across elements: a space for a run of it; none at the start)
+      text = text:gsub("[ \t\r\n]+", " ")
+      if collapsed then
+        text = text:gsub("^ ", "")
+      end
+      if text == "" then
+        return
+      end
+      collapsed = text:sub(-1) == " "
+    else
+      collapsed = false
+    end
     local last = pieces[#pieces]
     if last and last.text and vim.iter(markup.HF_LOOK):all(function(k) return last[k] == f[k] end) then
       last.text = last.text .. text
@@ -2476,7 +2489,7 @@ local function hf_read(ctx, el)
   local function walk(node, f)
     for _, c in ipairs(node.children) do
       if c.text then
-        add(c.text, f)
+        add(c.text, f, true)
       elseif c.tag == "text:span" then
         local g = flags_of(ctx, xml.attr(c, "text:style-name") or "")
         if not g or not walk(c, g) then
@@ -2488,6 +2501,7 @@ local function hf_read(ctx, el)
         add((" "):rep(tonumber(xml.attr(c, "text:c") or "1") or 1), f)
       elseif c.tag == "text:page-number" or c.tag == "text:page-count" then
         pieces[#pieces + 1] = vim.tbl_extend("force", { field = c.tag == "text:page-number" and "page" or "pages" }, f)
+        collapsed = false
       elseif c.tag == "draw:frame" then -- (an image in the line: as a character, in the package, not cropped)
         local kids = element_children(c)
         local image = kids[1] and kids[1].tag == "draw:image" and kids[1]
@@ -2504,6 +2518,7 @@ local function hf_read(ctx, el)
         local alt = xml.child(c, "svg:desc") or xml.child(c, "svg:title")
         local cm = markup.cm(xml.attr(c, "svg:width") or "")
         pieces[#pieces + 1] = { image = { path = href, alt = alt and vim.trim(xml.text(alt):gsub("%s+", " ")) or "", width = cm and markup.width(cm) or nil }, node = c }
+        collapsed = false
       elseif c.tag ~= "text:soft-page-break" and c.tag ~= "text:bookmark-start" and c.tag ~= "text:bookmark-end" and c.tag ~= "text:bookmark" then
         return false
       end
@@ -2512,6 +2527,13 @@ local function hf_read(ctx, el)
   end
   if not walk(p, {}) then
     return nil
+  end
+  local last = pieces[#pieces] -- (whitespace at its end: none, as ODF reads it)
+  if collapsed and last and last.text then
+    last.text = last.text:gsub(" $", "")
+    if last.text == "" then
+      table.remove(pieces)
+    end
   end
   local st = hf_style(ctx, xml.attr(p, "text:style-name") or "")
   local props = st and xml.child(st, "style:paragraph-properties")
