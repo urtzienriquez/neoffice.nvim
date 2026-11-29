@@ -226,8 +226,10 @@ function M.command(arg)
       on = true
     elseif value == "off" then
       on = false
-    else
+    elseif value == "" then
       on = not M.auto(buf)
+    else
+      return vim.notify("neoffice: :Neoffice pdf auto takes on or off (or nothing, to toggle), not " .. value, vim.log.levels.ERROR)
     end
     vim.b[buf].neoffice_pdf_auto = on
     vim.notify("neoffice: PDF after each save " .. (on and "on" or "off"))

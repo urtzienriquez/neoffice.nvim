@@ -92,17 +92,46 @@ function M.measure_of(key, value)
   return cm and ("%.3f"):format(cm)
 end
 
+-- The attribute a value alone stands for ("justify": align, "double" or "1.5": line, "red": color),
+-- or nil (a length could be several's: its name is needed).
+function M.name_of(value)
+  local v = markup.word(value)
+  if vim.tbl_contains(M.ALIGNS, v) then
+    return "align"
+  elseif v == "single" or v == "double" or tonumber(v) then
+    return "line"
+  elseif markup.color(v) then -- (a name, or #rrggbb)
+    return "color"
+  end
+end
+
+-- Whether braces' text is a paragraph's attributes rather than words in braces: a "name = value", or
+-- a value alone one of them could have ("{justify}", "{red, double}").
+function M.attributes_like(text)
+  if text:find("=", 1, true) then
+    return true
+  end
+  for _, a in ipairs((markup.attributes(text))) do
+    if M.name_of(a.value) then
+      return true
+    end
+  end
+  return false
+end
+
 -- The attributes in braces: { name = value }, or nil and why.
 function M.parse(text)
   local out = {}
   for _, a in ipairs((markup.attributes(text))) do
-    local name = a.name == "colour" and "color" or a.name
-    local value = (name == "font" or name == "style") and vim.trim(a.value) or a.value:lower()
+    local name = a.name == "colour" and "color" or a.name or M.name_of(a.value)
+    local value = (name == "font" or name == "style") and vim.trim(a.value) or markup.word(a.value)
     if name == "style" and value:lower() == "none" then
       value = "none"
     end
     if not name or not vim.tbl_contains(M.KEYS, name) then
-      return nil, ("not a paragraph's attribute: %s (they are %s)"):format(a.name or a.value, table.concat(M.KEYS, ", "))
+      return nil, a.name and ("not a paragraph's attribute: %s (they are %s)"):format(a.name, table.concat(M.KEYS, ", "))
+        or ("%s alone could be several of a paragraph's attributes, or none: write its name (%s; they are %s)"):format(a.value,
+          markup.cm((a.value:gsub("^%-", ""))) and "before = " .. a.value .. ", first = " .. a.value .. "..." or "font = " .. a.value, table.concat(M.KEYS, ", "))
     end
     if value ~= "none" and not M.measure(name, value) then
       return nil, ("not a value of %s: %s (%s, or none)"):format(name, a.value,
@@ -138,7 +167,7 @@ function M.parse_style(text)
       local v = a.value:lower()
       local on = ({ yes = true, ["true"] = true, on = true, no = false, ["false"] = false, off = false })[v]
       if on == nil then
-        return nil, ("not a value of %s: %s (yes or no; or %s alone)"):format(a.name, a.value, a.name)
+        return nil, ("not a value of %s: %s (on or off; or %s alone)"):format(a.name, a.value, a.name)
       end
       out[a.name] = on
     else
@@ -162,8 +191,9 @@ function M.render_style(attrs)
     local v = attrs[key]
     if v == true then
       parts[#parts + 1] = key
-    elseif v == false then -- (a style's that isn't, though the one it is based on is: "bold = no")
-      parts[#parts + 1] = key .. " = no"
+    elseif v == false then -- (a style's that isn't, though the one it is based on is: "bold = off", as
+      -- every switch is said)
+      parts[#parts + 1] = key .. " = off"
     elseif v then
       local text = markup.attr_value(v)
       if text:find("#", 1, true) and not text:find('^"') then

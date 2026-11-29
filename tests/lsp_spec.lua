@@ -204,6 +204,17 @@ describe("completion", function()
     assert.truthy(items[1].documentation)
   end)
 
+  it("offers an image's option values after its name, a cropping's too", function()
+    H.open(H.copy("rich.docx"))
+    local r = H.row(12)
+    for _, case in ipairs({ { "![a](x.png){crop-top = ", "10%" }, { "![a](x.png){wrap = ", "tight" } }) do
+      api.nvim_buf_set_lines(0, r - 1, r, false, { case[1] })
+      local result = request("textDocument/completion", { position = { line = r - 1, character = #case[1] } })
+      local got = vim.tbl_map(function(i) return i.label end, result.items)
+      assert.is_true(vim.tbl_contains(got, case[2]), case[1] .. ": " .. table.concat(got, ", "))
+    end
+  end)
+
   it("offers highlight colours", function()
     H.open(H.copy("rich.docx"))
     local r = H.row(12)
@@ -293,7 +304,7 @@ describe("snippets", function()
     assert.equals("A word^[Note.]", H.lines()[row])
     H.reopen()
     local lines = H.lines()
-    for _, want in ipairs({ "Table: Caption.", "Figure: Caption.", "\\newpage {orientation = landscape}", "\\newpage {orientation = portrait}", "A word^[Note.]" }) do
+    for _, want in ipairs({ "Table: Caption.", "Figure: Caption.", "\\newpage{orientation = landscape}", "\\newpage{orientation = portrait}", "A word^[Note.]" }) do
       assert.truthy(vim.tbl_contains(lines, want), want .. "\n" .. table.concat(lines, "\n"))
     end
     require("neoffice").config.page = false

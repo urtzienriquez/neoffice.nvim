@@ -30,7 +30,7 @@ M.config = {
   conceal = false, -- hide the formatting marks (except on the cursor line)
   show_tabs = true, -- show tabs as a faint →, and non-breaking spaces as a faint · (they look like spaces otherwise, and aren't)
   styles = true, -- the document's paragraph styles, at its top ("---" / "styles:" / "  Normal: {...}" / "---")
-  page = true, -- its page settings: at its top ("page: {size = A4, margins = 2.5cm}"), and where a section starts ("\\newpage {orientation = landscape}")
+  page = true, -- its page settings: at its top ("page: {size = A4, margins = 2.5cm}"), and where a section starts ("\\newpage{orientation = landscape}")
   images = true, -- show images in the buffer (needs Neovim's vim.ui.img and a terminal that supports it)
   -- citations from .bib files ("[@key]", see cite.lua): { style = "apa" (a CSL style's name or file,
   -- for documents that name none: "citations: ..." at the top says theirs), bib_files = {
@@ -1358,9 +1358,15 @@ local function setup_buffer(buf)
     end
   end
   local group = api.nvim_create_augroup("neoffice_" .. buf, {})
+  local cites_timer -- (the citations formatted in the background once typing pauses: see M.prefetch_citations)
   api.nvim_create_autocmd("BufWinEnter", { group = group, buffer = buf, callback = window })
   api.nvim_create_autocmd("BufWipeout", { group = group, buffer = buf, callback = function()
     M.docs[buf] = nil
+    if cites_timer then
+      cites_timer:stop()
+      cites_timer:close()
+      cites_timer = nil
+    end
     vim.schedule(function() pcall(api.nvim_del_augroup_by_id, group) end) -- (its autocmds for every window too: gone with it)
   end })
   api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
@@ -1369,6 +1375,24 @@ local function setup_buffer(buf)
     callback = function()
       require("neoffice.changes").after_edit(buf)
       M.decorate_changed(buf)
+      if M.docs[buf] and M.docs[buf].fmt.citations then
+        cites_timer = cites_timer or vim.uv.new_timer()
+        cites_timer:stop()
+        cites_timer:start(250, 0, vim.schedule_wrap(function()
+          if api.nvim_buf_is_valid(buf) then
+            pcall(M.prefetch_citations, buf)
+          end
+        end))
+      end
+    end,
+  })
+  api.nvim_create_autocmd("InsertLeave", { -- (at once: :w is next, often)
+    group = group,
+    buffer = buf,
+    callback = function()
+      if M.docs[buf] and M.docs[buf].fmt.citations then
+        pcall(M.prefetch_citations, buf)
+      end
     end,
   })
   api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "TextChanged" }, {
@@ -1383,6 +1407,7 @@ local function setup_buffer(buf)
   vim.schedule(function() -- (once the text shows: opening doesn't wait for the colours)
     if api.nvim_buf_is_valid(buf) then
       M.decorate_first(buf)
+      pcall(M.prefetch_citations, buf, true) -- (its citations as opened: formatted when they change)
     end
   end)
 end
@@ -1776,7 +1801,7 @@ local function read_citations(paras, path)
 end
 
 -- The style of a document's citations: the CSL file of the one its Zotero preferences say, else
--- setup()'s (citations.style); nil: pandoc's own.
+-- setup()'s (citations.style); none named, chicago-author-date's; nil: pandoc's own.
 -- (each style the document names, the first found: its Zotero preferences'; a document pandoc made,
 -- as manuscript.nvim's exports, the one it says it formatted them in, its "csl" property, that file
 -- beside the document or that style; setup()'s then. Named, and none found: nil, and the first's name.
@@ -1802,6 +1827,10 @@ local function cite_style(fmt, ctx, path)
       return file, style, k <= own
     end
   end
+  if not named[1] then -- (none named: the one Zotero's preferences will say, chicago-author-date's file, not pandoc's own,
+    -- an older Chicago: the same at every save)
+    return cite.style_file("chicago-author-date"), nil, false
+  end
   return nil, named[1], own > 0
 end
 
@@ -1813,6 +1842,125 @@ local function foreign_style(fmt, ctx, path)
   local named = cite.style_of_prefs(fmt.zotero_prefs and fmt.zotero_prefs(ctx))
   local file, _, own = cite_style(fmt, ctx, path)
   return not (file and own) and named or nil
+end
+
+-- The document's citations as the buffer has them, in order: { row, col, items, full } of each
+-- "[@key]" and { row, col, object } of each of Zotero's kept ⟦...⟧; and whether it has a bibliography.
+-- (read from the lines alone, without their paragraphs: what M.prefetch_citations guesses a save
+-- will format; a wrong guess only means the save formats them itself)
+local function citations_in(buf, doc)
+  local markup, out, bib = require("neoffice.markup"), {}, false
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local marks
+  for r, line in ipairs(lines) do
+    if line == markup.INDEX_LINES.bibliography then
+      bib = true
+    end
+    if line:find("@", 1, true) or line:find("⟦", 1, true) then
+      local p = 1
+      while p <= #line do
+        local c = line:sub(p, p)
+        if c == "\\" then
+          p = p + 2
+        elseif c == "[" then
+          local items, after, full = markup.cite_at(line, p)
+          out[#out + 1] = items and { row = r - 1, col = p - 1, items = items, full = full } or nil
+          p = items and after or p + 1
+        elseif line:sub(p, p + 2) == "⟦" then
+          marks = marks or api.nvim_buf_get_extmarks(buf, M.ns.object, 0, -1, {})
+          for _, m in ipairs(marks) do
+            if m[2] == r - 1 and m[3] == p - 1 then
+              out[#out + 1] = { row = r - 1, col = p - 1, object = doc.object[m[1]] }
+            end
+          end
+          p = p + 3
+        else
+          p = p + 1
+        end
+      end
+    end
+  end
+  return out, bib
+end
+local function citations_key(list, bib, style)
+  local parts = { style or "", tostring(bib) }
+  for _, c in ipairs(list) do
+    parts[#parts + 1] = c.items and require("neoffice.cite").render(c.items, c.full) or tostring(c.object)
+  end
+  return table.concat(parts, "\n")
+end
+
+-- Has pandoc format the document's citations in the background, as a save would (see M.save), once
+-- typing pauses after they changed: the save then takes what it made, rather than waiting the
+-- second or more pandoc can take to read a style (Chicago's).
+-- (`as_is`: what they are now only noted, as opened: not formatted, a save wouldn't)
+function M.prefetch_citations(buf, as_is)
+  local doc = M.docs[buf]
+  if not (doc and doc.fmt.citations and doc.ctx) or vim.fn.executable("pandoc") ~= 1 then
+    return
+  end
+  local cite, markup, ctx = require("neoffice.cite"), require("neoffice.markup"), doc.ctx
+  local list, bib = citations_in(buf, doc)
+  local top = (markup.header(api.nvim_buf_get_lines(buf, 0, 30, false)) or {}).citations
+  local want = top and doc.fmt.set_zotero_prefs and top.text ~= (ctx.cite_style_shown or "") and top.text or nil
+  local key = citations_key(list, bib, want)
+  if key == doc.cites_key then -- (as when last looked at: as opened, or saved, or made already)
+    return
+  end
+  doc.cites_key = key
+  if as_is or #list == 0 or foreign_style(doc.fmt, ctx, doc.path) then
+    return
+  end
+  local csl
+  if want then
+    csl = cite.style_file(want)
+    if not csl then
+      return
+    end
+  else
+    csl = cite_style(doc.fmt, ctx, doc.path)
+  end
+  local ok, entries = pcall(cite.entries, cite.bib_files(doc.path))
+  if not ok then
+    return
+  end
+  local refs, cits = {}, {}
+  for _, c in ipairs(list) do
+    local o, data, full = c.object, nil, c.full
+    if c.items then
+      local kept = o and o.cite and cite.render(o.cite.items, o.cite.full) == cite.render(c.items, c.full)
+      if kept then
+        data = o.cite.data
+      else
+        for _, it in ipairs(c.items) do
+          if not entries.by_key[it.key] then -- (not in the .bib: the save says so)
+            return
+          end
+        end
+        data = select(2, cite.code(c.items, entries.by_key, "[…]", o and o.cite and o.cite.data))
+      end
+    elseif o and o.field and o.field.code then
+      local kind
+      kind, data, full = cite.parse_code(o.field.code)
+      if kind ~= "item" then
+        data = nil
+      end
+    end
+    if data then
+      local items = cite.items_of(data, entries)
+      if items then
+        for _, it in ipairs(items) do
+          refs[it.key] = entries.by_key[it.key]
+        end
+      else
+        items = cite.embedded_items(data, refs)
+      end
+      cits[#cits + 1] = { items = items, full = full or nil }
+    end
+  end
+  if #cits > 0 then
+    cite.prefetch(cits, refs, csl, bib)
+  end
 end
 
 local function find_captions(paras)
@@ -2491,7 +2639,7 @@ local function open(buf, path)
       if lines[#lines] and lines[#lines] ~= "" then
         lines[#lines + 1] = ""
       end
-      lines[#lines + 1] = "\\newpage {" .. pages.render(pages.delta(doc.sections[j - 1].view, doc.sections[j].view)) .. "}"
+      lines[#lines + 1] = "\\newpage{" .. pages.render(pages.delta(doc.sections[j - 1].view, doc.sections[j].view)) .. "}"
       section_rows[#section_rows + 1] = { #lines - 1, j }
       lines[#lines + 1] = ""
     end

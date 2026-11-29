@@ -132,7 +132,7 @@ comments, and the rest in gray.
 
 A line says `font`, `size`, `color`, `align`, `bold`, `italic`, and the format's
 attributes below; a value a style says over the one above it is said too
-(`first = 0cm`, `bold = no`). Editing a line changes the style itself, so
+(`first = 0cm`, `bold = off`). Editing a line changes the style itself, so
 every paragraph of it follows (in the whole document: its headers and
 footnotes too), as in Word and LibreOffice; and, as in Word, the styles under
 it follow it where they say nothing themselves (a header's, a footnote's too,
@@ -166,18 +166,19 @@ The document's page settings are at the top too, on a line of their own: >
     ...
   ---
 <
+(`page: A4, landscape` works too: written in braces, as everywhere.)
 A section (Word's and LibreOffice's: pages with settings of their own, as a
-landscape page for a wide figure) starts where a line `\newpage {...}` says,
+landscape page for a wide figure) starts where a line `\newpage{...}` says,
 alone on its line between paragraphs, saying what changes from the section
 before, as format lines do (|neoffice-para-format|): >
 
   ...the paragraph before.
 
-  \newpage {orientation = landscape, margins = 3cm 2.5cm}
+  \newpage{orientation = landscape, margins = 3cm 2.5cm}
 
   ![](wide-figure.png){width = 24cm}
 
-  \newpage {orientation = portrait, margins = 2.5cm 3cm}
+  \newpage{orientation = portrait, margins = 2.5cm 3cm}
 
   The text goes on in portrait.
 <
@@ -199,14 +200,14 @@ Attributes:
 Edit the line at the top to change the document's settings (and those of the
 sections that don't say otherwise: what a line doesn't say goes on); edit a
 section's line to change that section; type one to start a section there;
-delete one to join its section to the one before. `\newpage {}` is a section
+delete one to join its section to the one before. `\newpage{}` is a section
 that changes nothing shown (it starts a new page; Word's headers or columns
 may differ). Only what you change is written: the rest of a section (its
 headers and footers, columns) stays as it was, and a new one gets the
 section's it was cut from. In an .odt, a section is a page style
 (LibreOffice's): one changed for all its sections changes it, one changed for
 some is copied for those. A page break followed by text in braces is written
-`\newpage \{...}`. The language server completes the attributes.
+`\newpage\{...}`. The language server completes the attributes.
 `setup({ page = false })` doesn't show them.
 
                                                           *neoffice-headers*
@@ -222,8 +223,8 @@ page's: >
     ...
   ---
 <
-Each is a line of text: its alignment mark first, if any (`<|>` centred,
-`->>` right, as a paragraph's), formatted as in the text: bold, italic,
+Each is a line of text: its alignment mark first, if any, as a paragraph's
+(|neoffice-align|: `<|>` centred, `->>` right), formatted as in the text: bold, italic,
 underline, strike, `==highlight==`, and a font, size or colour in a span
 (`[Draft]{color = red, size = 9pt}`); a tab as a tab (Word's and LibreOffice's
 Header and Footer styles have stops at the centre and the right). `\page` is
@@ -266,7 +267,7 @@ all after it, until the next `+` line (as in LaTeX), and says only what
 changes: what it doesn't say goes on from the `+` line before. Without the
 `+`, it is for the paragraph right below it only (no blank line between),
 over what the `+` lines give. `name = none` takes one back to the style,
-and `none` alone all of them: >
+and `none` alone (or `{}`) all of them: >
 
   {align = justify, first = 0.5cm}+
   Small mammals budget their energy...
@@ -304,7 +305,8 @@ such a line: `<|>` (centred), `->>` (right), `<=>` (justified), `<<-`
 below it stops the save, and says where. Attributes in braces at the start
 of a paragraph's text (`{before = 12pt} Text.`, `<|> Text.`) are read too,
 and shown on a line of their own when the document is opened again (only
-braces with `name = value` in them are attributes: `{this} text` is text).
+braces that read as attributes are: `{justify} Text` is, `{this} text` is
+text).
 
                                                    *neoffice-para-style*
 `style` gives a paragraph another of the document's paragraph styles, by its
@@ -456,8 +458,8 @@ line, and add or remove a column by adding or removing a cell in every row.
 New rows and cells are formatted like the ones next to them (a row pasted:
 its text as its column's in the row above, whatever the style says; a new
 table's, as the text near it); those you don't touch keep their exact XML.
-A cell says the font and size of its text, in braces at its start, when they
-aren't what most of its table's text has (`| {size = 7pt} Some text |`):
+A cell says the font, size and colour of its text, in braces at its start,
+when they aren't what most of its table's text has (`| {size = 7pt} Some text |`):
 write them to change them, delete them for its table's again (the language
 server completes them). Nothing else of a paragraph's format goes in a cell. To make a new table, type one, with a blank line
 before and after it. Cells merged across columns show as one cell (those rows
@@ -557,6 +559,13 @@ bibliography (`\bibliography`, a line of its own, typed where it goes) with
 them: at each save where a citation, the bibliography or the style changed.
 Zotero itself isn't needed: it keeps your library, Better BibTeX the .bib.
 
+Pandoc takes a second or two to read a library of thousands of entries, and as
+long to read some styles (Chicago's), so neither is waited for when it needn't
+be: the .bib files are kept as pandoc read them (in Neovim's cache folder),
+read again only where they changed (an entry Zotero added: that one), and the
+citations are formatted in the background as you type them, once typing
+pauses or you leave Insert mode, so the save takes what pandoc made.
+
 - The .bib files: those beside the document, and `citations.bib_files` in
   setup() (else citeref's: citeref.nvim's picker and completion insert keys
   here too). A key none of them has: the save says so.
@@ -565,7 +574,8 @@ Zotero itself isn't needed: it keeps your library, Better BibTeX the .bib.
   citations) and, in a document pandoc made (manuscript.nvim's exports), the
   one pandoc formatted its citations in (its `csl` property: that file beside
   the document, or that style); else `citations.style` in setup(); else
-  Chicago author-date. A style the document names that isn't found: the save
+  chicago-author-date (the file of that name, as below: the one its Zotero
+  preferences then say). A style the document names that isn't found: the save
   says so. Styles that put citations in footnotes aren't supported yet.
   It shows at the top, with the page's line (|neoffice-pages|): >
 
@@ -636,12 +646,37 @@ typed by hand, or a second copy, isn't a field: writing fails and says so
 (`\⟦` is the character itself). Add citations with Zotero.
 
                                                          *neoffice-attributes*
-Attributes in braces, a table's options and an image's width, are written
-`name = value`, separated by commas: `{rules = grid, width = full}`,
-`{width = 12cm}` (a highlight's colour is written alone: `=={green}`).
-`name=value` (no spaces) and other separators work too; the
-language server (|neoffice-lsp|) then hints the tidy form, and its code
-action (|vim.lsp.buf.code_action()|) writes it so.
+Everything that has options takes them the same way, in braces: a
+paragraph's format, a span of text, an image, a box, a table, the page, a
+section, a style. What you learn for one holds for the others:
+
+- `name = value`, separated by commas: `{rules = grid, width = full}`,
+  `{orientation = landscape}`, `[words]{color = red, size = 9pt}`. Names are
+  lower case, with hyphens (`indent-left`, `margin-top`, `crop-top`,
+  `line-numbers`). `name=value` and `;` work too.
+- A value alone is enough where it can only be one attribute's:
+  `{justify}`, `[words]{red}`, `{full, tall}`, `![a](f.png){6cm, right}`,
+  `\newpage{landscape}`, `page: A4`. A length that could be several's (a
+  paragraph's `before` or `first`) needs its name.
+- Neoffice writes them tidy, `name = value`, in braces (`page: {size = A4}`);
+  the language server (|neoffice-lsp|) hints the tidy form of what you typed,
+  and its code action (|vim.lsp.buf.code_action()|) writes it so. What has
+  a single attribute is written with its value alone: `\vspace{1cm}`, a
+  highlight's colour `=={green}`.
+- The same words mean the same everywhere: `left`, `center` (`centre` too),
+  `right`, `justify`; colours by name (`red`, `darkblue`, `darkgray` or `darkgrey`)
+  or `#rrggbb`; lengths in `cm`, `mm`, `in` or `pt`, and `%` of the text's
+  width where a width is; switches `on` and `off`; `none`, nothing of its
+  own (a paragraph's `align = none`: its style's; `rules = none`: no lines).
+- Commands, as in LaTeX, are a backslash and a name, alone on their line,
+  their braces right after it: `\newpage`, `\newpage{landscape}`,
+  `\vspace{1cm}`, `\tableofcontents`, `\bibliography`.
+
+Two things are written as pandoc writes them, so that the same text works in
+R Markdown: a reference in full, `[@key]{.full}`, and a box's fence with a
+space before its braces, `::: {width = 6cm}`. In the styles at the top, read
+as YAML, a colour's `#` goes in quotes, `color = "#1f4e79"` (without them it
+works too, but YAML would colour it as a comment).
 
 ==============================================================================
 CAPTIONS                                                   *neoffice-captions*
@@ -695,8 +730,9 @@ file inside the document (`word/media/image1.png`, `Pictures/...`).
 - To add one, type `![alt](file.png)` anywhere (PNG, JPEG or GIF).
 - To remove one, delete its text. The alt text can be edited too.
 - To resize one, change its width (the height follows): in `cm`, `mm`, `in`,
-  or `%` of the text's width (the page's, without its margins: `{width =
-  100%}` fills it). Opened again, the width shows in cm.
+  `pt`, or `%` of the text's width (the page's, without its margins: `{width =
+  100%}`, or `full`, as a table's, fills it). Opened again, the width shows
+  in cm.
 
 A new image gets the width you write, or else its own size, up to 6 inches; a
 replaced one keeps the width of the image it replaces. When written, a new
@@ -1054,6 +1090,8 @@ Everything is a subcommand of :Neoffice. Alone, it lets you pick one.
                                 end of its line, or not (toggles).
 :Neoffice comment               Comment the selection, or the cursor position.
 :Neoffice reply                 Reply to the comment under the cursor.
+:Neoffice edit                  Edit the text of the comment (or reply)
+                                under the cursor.
 :Neoffice resolve               Resolve (or reopen) the comment under the
                                 cursor.
 :Neoffice delete                Delete the comment under the cursor.
@@ -1079,7 +1117,9 @@ Everything is a subcommand of :Neoffice. Alone, it lets you pick one.
 :Neoffice styles reset          Make the styles a new document's
                                 (|neoffice-styles-reset|).
 
-<Tab> completes the subcommands and the authors' names.
+A switch (`[on|off]`) takes `on` or `off`, or nothing to toggle it; another
+word is said, and changes nothing. <Tab> completes the subcommands and the
+authors' names.
 
 ==============================================================================
 KEYMAPS                                                     *neoffice-keymaps*

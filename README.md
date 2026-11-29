@@ -11,6 +11,9 @@ else in the file stays exactly as it was.
 - Paragraphs separated by blank lines, as in Markdown; new documents with `nvim new.docx`.
 - Formatting: `**bold**`, `*italic*`, `++underline++`, `~~strike~~`, `==highlight==` (other
   colours: `==highlight=={green}`), `x^{2}`, `W_{food}`, `[links](https://…)`.
+- One way to give options, everywhere: `name = value` in braces, or a value alone where it can only
+  be one (`{justify}`, `[words]{red}`, `{6cm, right}`), shown tidy; commands as LaTeX's
+  (`\newpage{landscape}`, `\vspace{1cm}`, `\tableofcontents`).
 - Captions: `Table: …` and `Figure: …`, real captions numbered by the document (Word's and
   LibreOffice's own numbering, so cross-references work).
 - The document's paragraph styles at its top, each under the style it is based on (`Normal: {font =
@@ -19,7 +22,7 @@ else in the file stays exactly as it was.
   say nothing of their own, follow, as in Word.
 - Page settings at its top (`page: {size = A4, margins = 2.5cm, line-numbers = on}`, line numbers
   as journals ask for), and sections where a line
-  says what changes (`\newpage {orientation = landscape}`): a landscape page for a wide figure.
+  says what changes (`\newpage{orientation = landscape}`): a landscape page for a wide figure.
 - The header and footer at its top too, a line each, with page numbers and logos:
   `footer: <|> Page \page of \pages`, `header: ![logo](logo.png){width = 3cm} Short title`.
 - Paragraph formats on lines of their own, never in the text: `{align = justify, first = 0.5cm}+`

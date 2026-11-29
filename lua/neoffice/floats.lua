@@ -77,12 +77,13 @@ M.signed_cm = signed_cm
 
 -- The attribute a value alone stands for ("right": float, "12cm": width), or nil.
 function M.name_of(value)
+  value = markup.word(value)
   for _, key in ipairs({ "float", "wrap", "place" }) do
     if vim.tbl_contains(M.VALUES[key], value) then
       return key
     end
   end
-  if is_length(value) or value:match("^[%d.]+%%$") then
+  if is_length(value) or value:match("^[%d.]+%%$") or value == "full" then
     return "width"
   end
 end
@@ -92,9 +93,14 @@ end
 function M.parse(text)
   local out = {}
   for _, a in ipairs((markup.attributes(text))) do
-    local name, value = a.name, a.value:lower()
+    local name, value = a.name, markup.word(a.value)
     name = name or M.name_of(value)
-    if not name or not vim.tbl_contains(M.KEYS, name) then
+    if name == "width" and value == "full" then -- (the text's width, as a table's)
+      value = "100%"
+    end
+    if name == "align" or name == "position" then -- (a paragraph's word, a table's: an image's is float)
+      return nil, ("where an image or a box sits is its float (float = %s: left, right, center), not %s"):format(markup.word(a.value), name)
+    elseif not name or not vim.tbl_contains(M.KEYS, name) then
       return nil, ("not an image's attribute: %s (they are %s)"):format(a.name or a.value, table.concat(M.KEYS, ", "))
     end
     local percent = tonumber(value:match("^([%d.]+)%%$") or "")

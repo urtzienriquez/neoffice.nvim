@@ -6,11 +6,11 @@
 --   ⟦a field⟧ (a citation, date, reference... : shown, not edited)
 --   \ at the end of a line: a line break    \newpage: a page break
 -- and, starting a line, what kind of paragraph it is (its "block"):
---   "# " heading (## level 2, ...)   "% " title   "> " quote   "- " bullet item   "1. " numbered item
+--   "# " heading (## level 2, ...)   "% " title   "> " quote   "- " bullet item   "#. " numbered item
 --   "Table: " a table's caption   "Figure: " a figure's caption (numbered by the document: see
 --   M.captions; the words are the option `captions`)
 --   (list items indented by two spaces per level)
---   then its alignment, if not left:  "<|> centered"   "->> right"   "<=> justified"
+--   then its alignment, if not its style's:  "<|> centered"   "->> right"   "<=> justified"   "<<- left"
 -- Tables are Markdown pipe tables: "| cell | cell |", one line per row (a line of dashes after the
 -- first); paragraphs in one cell are separated by "<br>", and "|" in text is written "\|". The line
 -- of dashes says its columns' alignment ("|:---:|---:|": centered, right), and a line above it the
@@ -43,15 +43,22 @@ M.COLORS = {
   darkblue = "000080", darkcyan = "008080", darkgreen = "008000", darkmagenta = "800080", darkred = "800000",
   darkyellow = "808000", darkgray = "808080", lightgray = "c0c0c0", black = "000000", white = "ffffff",
 }
+-- A value's word as read, whatever its case or spelling: "Centre" is center, "darkgrey" darkgray
+-- (as "colour" is color, a name).
+M.SPELLINGS = { centre = "center", darkgrey = "darkgray", lightgrey = "lightgray" }
+function M.word(v)
+  local w = vim.trim(v or ""):lower()
+  return M.SPELLINGS[w] or w
+end
 -- A colour as written ("Green", "#A1B2C3"...) -> as stored ("green", "#a1b2c3"), or nil if it isn't one.
 function M.color(s)
-  s = (s or ""):lower()
+  s = M.word(s)
   return (M.COLORS[s] or s:match("^#%x%x%x%x%x%x$")) and s or nil
 end
 -- A text's colour as shown: its name if it has one ("red"), else "#rrggbb"; nil if it isn't one.
 -- From a name, "#rrggbb", or six hex digits (as Word writes them); "auto" (Word's) is none.
 function M.text_color(v)
-  v = vim.trim(v or ""):lower()
+  v = M.word(v)
   if M.COLORS[v] then
     return v
   end
@@ -187,7 +194,8 @@ end
 -- A line with only a mark and its attributes ("<=> {first = 0.5cm}"), which sets the format of
 -- the paragraphs after it (see paras.lua): { align (nil: left), attrs }, and why if they aren't
 -- right (bad); nil if the line isn't one.
--- Also a line with only the attributes, "{align = justify, first = 0.5cm}". It says what changes
+-- Also a line with only the attributes, "{align = justify, first = 0.5cm}" (a value alone too, one
+-- that can only be one's: "{justify}", see paras.attributes_like). It says what changes
 -- from the format before it (what it doesn't say goes on; "name = none": the style's again), and
 -- "none" alone goes back to the style for all ("{none}", "{none, size = 10pt}"; "{}" too).
 -- { reset, align (or "none"), attrs (with "none"s), bad, text }; nil if the line isn't one.
@@ -209,7 +217,7 @@ function M.para_line(line)
     return { reset = reset or nil, align = align, attrs = attrs or {}, bad = bad, text = inside, sticky = sticky }
   end
   local inside = line:match("^{([^{}]*)}%s*$")
-  if inside and (inside:match("^%s*$") or inside:find("=", 1, true) or inside:match("^%s*none%s*$") or inside:match("^%s*none%s*[,;]")) then
+  if inside and (inside:match("^%s*$") or inside:match("^%s*none%s*$") or inside:match("^%s*none%s*[,;]") or require("neoffice.paras").attributes_like(inside)) then
     return read(nil, inside)
   end
   for align, mark in pairs(ALIGN) do
@@ -300,7 +308,7 @@ function M.header(lines)
       return out
     end
     local name, inside = l:match("^%s+([^:{}]-)%s*:%s*{(.*)}%s*$")
-    local page = l:match("^page:%s*{(.*)}%s*$")
+    local page = l:match("^page:%s*{(.*)}%s*$") or l:match("^page:%s*([^%s{].-)%s*$") -- (in braces, as written; or without: "page: A4, landscape")
     local which, hf = l:match("^(header):%s*(.-)%s*$")
     if not which then
       which, hf = l:match("^(footer):%s*(.-)%s*$")
@@ -319,7 +327,7 @@ function M.header(lines)
       local attrs, bad = require("neoffice.pages").parse(page)
       out.page = { row = r, text = page, attrs = attrs, bad = bad }
     elseif l:match("^page:") then
-      out.page = { row = r, bad = "not the page's line: write it as   page: {size = A4, margins = 2.5cm}" }
+      out.page = { row = r, bad = "not the page's line: write it as   page: {size = A4, margins = 2.5cm}" }  -- (braces not closed, or nothing in them)
     elseif name then
       local attrs, bad = require("neoffice.paras").parse_style(inside)
       out.styles[#out.styles + 1] = { row = r, name = vim.trim(name), text = inside, attrs = attrs, bad = bad }
@@ -456,7 +464,7 @@ function M.render_header(styles, page, hf, citations) -- (styles: { { name, attr
   return lines
 end
 
--- A section's line ("\newpage {orientation = landscape}", alone on its line: see pages.lua): {
+-- A section's line ("\newpage{orientation = landscape}", alone on its line: see pages.lua): {
 -- attrs (what it changes), bad (why they aren't right) }, or nil if the line isn't one.
 function M.section_line(line)
   local inside = line:match("^\\newpage%s*{(.*)}%s*$")
@@ -564,12 +572,12 @@ function M.block(line)
       break
     end
   end
-  -- (its own format's attributes, after its mark or alone: "<=> {first = 0} ...", "{before = 6pt} ...";
-  -- alone, only "name = value"s)
+  -- (its own format's attributes, after its mark or alone: "<=> {first = 0} ...", "{before = 6pt} ...",
+  -- "{justify} ..."; alone, only what reads as attributes, not words in braces: see paras.attributes_like)
   local inside, after, brace_at
   if not kind_at then -- (plain paragraphs only)
     inside, after = line:match("^{([^{}]*)} ()", start)
-    if inside and not align_at and not inside:find("=", 1, true) then
+    if inside and not align_at and not require("neoffice.paras").attributes_like(inside) then
       inside = nil
     end
     brace_at = inside and start
@@ -819,11 +827,15 @@ end
 
 -- The attributes of a span of text ("[words]{font = Arial, size = 9pt, color = red}"): { font,
 -- size, color }, or nil and why. (Its size as shown: in pt; its colour: by name, or "#rrggbb".)
+-- A value alone is its colour ("red") or its size ("9pt").
 M.SPAN_KEYS = { "font", "size", "color" }
+function M.span_name_of(value)
+  return M.color(value) and "color" or M.cm(vim.trim(value)) and "size" or nil
+end
 function M.span_attrs(text)
   local out, any = {}, false
   for _, a in ipairs((M.attributes(text))) do
-    local name = a.name == "colour" and "color" or a.name
+    local name = a.name == "colour" and "color" or a.name or M.span_name_of(a.value)
     if name ~= "font" and name ~= "size" and name ~= "color" then
       if not a.name and a.value:match("^%s*%.?full%s*$") then -- (a citation's, misspelt)
         return nil, "a reference in full is written [@key]{.full}"

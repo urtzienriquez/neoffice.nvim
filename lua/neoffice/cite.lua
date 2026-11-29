@@ -236,19 +236,136 @@ function M.bib_files(doc_path)
   return out
 end
 
-local bib_cache = {} -- file -> { mtime, size, items }
+-- A .bib file's entries as pandoc converts them (CSL JSON), kept in memory and on disk: a library
+-- of thousands takes pandoc a second or two, so it is converted again only where it changed (as
+-- Zotero's Better BibTeX writes it again when an item is added: that entry alone).
+-- (each entry is converted on its own, as pandoc would in the whole file, unless one depends on
+-- another: @string, @preamble, crossref, xdata; then the whole file each time it changes)
+local bib_cache = {} -- file -> { stamp, items }
+local BIB_CACHE_VERSION = 1
+local function stamp_of(stat)
+  local exe = vim.fn.exepath("pandoc")
+  local p = exe ~= "" and vim.uv.fs_stat(exe)
+  return table.concat({ stat.mtime.sec, stat.mtime.nsec, stat.size, p and p.mtime.sec or 0, p and p.size or 0 }, ":")
+end
+local function bib_cache_file(file)
+  return vim.fn.stdpath("cache") .. "/neoffice-bib/" .. vim.fn.sha256(file) .. ".json"
+end
+-- The entries of a .bib's text, each its own text (from its "@" to the next's), or nil if they
+-- can't be converted one by one.
+local function bib_chunks(text)
+  local chunks, cur = {}, nil
+  for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+    local kind = line:match("^%s*@(%a+)%s*[{(]")
+    if kind then
+      cur = { kind = kind:lower(), key = line:match("^%s*@%a+%s*[{(]%s*([^,%s]+)"), lines = {} }
+      chunks[#chunks + 1] = cur
+    end
+    if cur then
+      cur.lines[#cur.lines + 1] = line
+    end
+  end
+  local out = {}
+  for _, c in ipairs(chunks) do
+    local t = table.concat(c.lines, "\n")
+    local plain = t:gsub("\\[{}]", "")
+    local _, open = plain:gsub("{", "")
+    local _, close = plain:gsub("}", "")
+    if c.kind == "string" or c.kind == "preamble" or c.kind == "xdata" or open ~= close
+      or t:find("[%s,]crossref%s*=") or t:find("[%s,]xdata%s*=") or t:find("[%s,]xref%s*=") then
+      return nil
+    end
+    if c.kind ~= "comment" then
+      if not c.key then
+        return nil
+      end
+      out[#out + 1] = { key = c.key, text = t }
+    end
+  end
+  return out
+end
+local function pandoc_bib(args, input)
+  local r = vim.system(vim.list_extend({ "pandoc", "--sandbox", "-f", "bibtex", "-t", "csljson" }, args), { stdin = input }):wait()
+  return r
+end
 local function read_bib(file)
   local stat = vim.uv.fs_stat(file)
+  assert(stat, "no such .bib file: " .. file)
+  local stamp = stamp_of(stat)
   local c = bib_cache[file]
-  if c and stat and c.mtime == stat.mtime.sec and c.size == stat.size then
+  if c and c.stamp == stamp then
     return c.items
   end
-  local r = vim.system({ "pandoc", "--sandbox", "-f", "bibtex", "-t", "csljson", file }):wait()
-  assert(r.code == 0, ("pandoc couldn't read %s: %s"):format(file, vim.trim(r.stderr or "")))
-  local items = vim.json.decode(r.stdout ~= "" and r.stdout or "[]")
-  bib_cache[file] = { mtime = stat and stat.mtime.sec, size = stat and stat.size, items = items }
+  local disk_file = bib_cache_file(file)
+  local disk
+  if not c then
+    local ok, data = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(disk_file, "b"), "\n")) end)
+    disk = ok and type(data) == "table" and data.version == BIB_CACHE_VERSION and data or nil
+    if disk and disk.stamp == stamp then
+      local items = disk.items or {}
+      for _, k in ipairs(disk.items and {} or disk.chunks or {}) do
+        if k.item then
+          items[#items + 1] = k.item
+        end
+      end
+      bib_cache[file] = { stamp = stamp, items = items, chunks = disk.chunks }
+      return items
+    end
+  else
+    disk = c
+  end
+  local text = table.concat(vim.fn.readfile(file, "b"), "\n")
+  local chunks = bib_chunks(text)
+  local items
+  if chunks then -- (only the entries not converted before)
+    local known = {}
+    for _, k in ipairs(disk and disk.chunks or {}) do
+      known[k.text] = k.item
+    end
+    local missing = {}
+    for _, k in ipairs(chunks) do
+      if known[k.text] ~= nil then
+        k.item = known[k.text]
+      else
+        missing[#missing + 1] = k
+      end
+    end
+    if #missing > 0 then
+      local r = pandoc_bib({}, table.concat(vim.tbl_map(function(k) return k.text end, missing), "\n\n"))
+      assert(r.code == 0, ("pandoc couldn't read %s: %s"):format(file, vim.trim(r.stderr or "")))
+      -- (pandoc's, in their order: each its entry's, by its key; one it made nothing of, false, as
+      -- in the whole file)
+      local made, n = vim.json.decode(r.stdout ~= "" and r.stdout or "[]"), 1
+      for _, k in ipairs(missing) do
+        if made[n] and made[n].id == k.key then
+          k.item, n = made[n], n + 1
+        else
+          k.item = false
+        end
+      end
+      assert(n > #made, ("pandoc read %s's entries otherwise than one by one"):format(file))
+    end
+    items = {}
+    for _, k in ipairs(chunks) do
+      if k.item then
+        items[#items + 1] = k.item
+      end
+    end
+  else
+    local r = pandoc_bib({ file })
+    assert(r.code == 0, ("pandoc couldn't read %s: %s"):format(file, vim.trim(r.stderr or "")))
+    items = vim.json.decode(r.stdout ~= "" and r.stdout or "[]")
+  end
+  bib_cache[file] = { stamp = stamp, items = items, chunks = chunks }
+  vim.fn.mkdir(vim.fs.dirname(disk_file), "p")
+  local tmp = disk_file .. ".tmp" .. vim.uv.os_getpid()
+  if vim.fn.writefile({ vim.json.encode({ version = BIB_CACHE_VERSION, stamp = stamp, items = not chunks and items or nil, chunks = chunks }) }, tmp, "b") == 0 then
+    vim.uv.fs_rename(tmp, disk_file)
+  end
   return items
 end
+M._read_bib = read_bib -- (tests)
+M._bib_cache = bib_cache
 
 -- The entries of these .bib files: { by_key = key -> CSL JSON item, by_doi, by_title }.
 function M.entries(files)
@@ -419,27 +536,80 @@ end
 M.plain = plain
 
 -- pandoc's citeproc on markdown `md` (lines), with `refs` and the style of `csl`: its blocks.
-local function citeproc(md, refs, csl)
+-- (a style can take pandoc a second or more to read, Chicago's: what it made of the same input is
+-- kept, and M.prefetch has it made in the background as citations are typed, for the save to take)
+local made = { list = {} } -- input -> { job, result }, the last few
+local encoded = setmetatable({}, { __mode = "k" }) -- item -> its JSON (the .bib's items don't change)
+local function citeproc_input(md, refs, csl)
+  local keys = vim.tbl_keys(refs)
+  table.sort(keys)
+  local list = {}
+  for _, key in ipairs(keys) do
+    local item = refs[key]
+    if item.id == key then
+      encoded[item] = encoded[item] or vim.json.encode(item)
+      list[#list + 1] = encoded[item]
+    else
+      local copy = vim.deepcopy(item)
+      copy.id = key
+      list[#list + 1] = vim.json.encode(copy)
+    end
+  end
+  local stat = csl and vim.uv.fs_stat(csl)
+  local refs_json = "[" .. table.concat(list, ",") .. "]"
+  local text = table.concat(md, "\n")
+  return table.concat({ csl or "", stat and stat.mtime.sec or "", stat and stat.mtime.nsec or "", stat and stat.size or "", text, refs_json }, "\0"),
+    refs_json, text
+end
+local function citeproc_start(key, refs_json, text, csl, wait)
   local dir = vim.fn.tempname()
   vim.fn.mkdir(dir, "p")
-  local list = {}
-  for key, item in pairs(refs) do
-    local copy = vim.deepcopy(item)
-    copy.id = key
-    list[#list + 1] = copy
-  end
-  vim.fn.writefile({ vim.json.encode(list) }, dir .. "/refs.json")
-  vim.fn.writefile(md, dir .. "/in.md")
+  vim.fn.writefile({ refs_json }, dir .. "/refs.json", "b")
+  vim.fn.writefile(vim.split(text, "\n"), dir .. "/in.md")
   local cmd = { "pandoc", "--sandbox", "-f", "markdown", "-t", "json", "--citeproc", "--bibliography=" .. dir .. "/refs.json" }
   if csl then
     cmd[#cmd + 1] = "--csl=" .. csl
   end
   cmd[#cmd + 1] = dir .. "/in.md"
-  local r = vim.system(cmd):wait()
-  vim.fn.delete(dir, "rf")
+  local entry = {}
+  made[key] = entry
+  table.insert(made.list, key)
+  while #made.list > 12 do
+    local old = table.remove(made.list, 1)
+    if made[old] and made[old].result then
+      made[old] = nil
+    else
+      table.insert(made.list, old) -- (still running: kept until it is done)
+      break
+    end
+  end
+  local function done(r)
+    entry.result = r
+    vim.schedule(function() vim.fn.delete(dir, "rf") end)
+  end
+  if wait then
+    local r = vim.system(cmd):wait()
+    entry.result = r
+    vim.fn.delete(dir, "rf")
+  else
+    entry.job = vim.system(cmd, {}, done)
+  end
+  return entry
+end
+local function citeproc(md, refs, csl)
+  local key, refs_json, text = citeproc_input(md, refs, csl)
+  local entry = made[key]
+  if entry and not entry.result and entry.job then -- (being made in the background: waited for)
+    entry.result = entry.job:wait()
+  end
+  if not entry or entry.result.code ~= 0 then -- (not made, or made with an error: made again, as now)
+    entry = citeproc_start(key, refs_json, text, csl, true)
+  end
+  local r = entry.result
   assert(r.code == 0, "pandoc couldn't format the citations: " .. vim.trim(r.stderr or ""))
   return vim.json.decode(r.stdout).blocks
 end
+M._made = made -- (tests)
 
 -- The entries of a bibliography (pandoc's "refs" Div in `blocks`): key -> inlines, and in order.
 -- (`bare`: without the number numbered styles put before each, "1.", and its tab)
@@ -477,7 +647,7 @@ end
 -- in the style of `csl` (a file; nil: pandoc's own): { texts = { pieces }, bibliography = { pieces } }.
 -- A citation `full` is its references as the bibliography has them (not counted among the others:
 -- not numbered, not in the bibliography).
-function M.format(cits, refs, csl, bib)
+local function format_inputs(cits, bib)
   local md, short, full_keys, seen = {}, {}, {}, {}
   for j, c in ipairs(cits) do
     if c.full then
@@ -493,6 +663,36 @@ function M.format(cits, refs, csl, bib)
   if bib then
     md[#md + 1] = "::: {#refs}\n:::"
   end
+  return md, short, full_keys
+end
+local function full_input(full_keys)
+  return { "---", "nocite: |", "  " .. table.concat(full_keys, ", "), "---", "", "::: {#refs}", ":::" }
+end
+
+-- Has pandoc format these citations (as M.format would, the same arguments) in the background, so
+-- that M.format takes what it made.
+function M.prefetch(cits, refs, csl, bib)
+  local md, _, full_keys = format_inputs(cits, bib)
+  local inputs = {}
+  if #md > 0 then
+    inputs[#inputs + 1] = vim.split(table.concat(md, "\n\n"), "\n")
+  end
+  if #full_keys > 0 then
+    inputs[#inputs + 1] = full_input(full_keys)
+  end
+  local started = 0
+  for _, input in ipairs(inputs) do
+    local key, refs_json, text = citeproc_input(input, refs, csl)
+    if not made[key] then
+      citeproc_start(key, refs_json, text, csl, false)
+      started = started + 1
+    end
+  end
+  return started
+end
+
+function M.format(cits, refs, csl, bib)
+  local md, short, full_keys = format_inputs(cits, bib)
   local out = { texts = {}, bibliography = {} }
   if #md > 0 then
     local blocks = citeproc(vim.split(table.concat(md, "\n\n"), "\n"), refs, csl)
@@ -512,7 +712,7 @@ function M.format(cits, refs, csl, bib)
     end
   end
   if #full_keys > 0 then -- (the references in full: a bibliography of theirs alone)
-    local blocks = citeproc({ "---", "nocite: |", "  " .. table.concat(full_keys, ", "), "---", "", "::: {#refs}", ":::" }, refs, csl)
+    local blocks = citeproc(full_input(full_keys), refs, csl)
     local by_key = entries_of(blocks, true)
     for j, c in ipairs(cits) do
       if c.full then

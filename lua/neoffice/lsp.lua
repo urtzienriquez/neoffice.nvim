@@ -194,6 +194,11 @@ local function attribute_diagnostics(buf)
   local doc = neo().docs[buf]
   if header and header.page and header.page.bad then -- (the page's settings, and each section's)
     add(header.page.row, 0, #lines[header.page.row], vim.lsp.protocol.DiagnosticSeverity.Error, header.page.bad)
+  elseif header and header.page and header.page.text then -- (written otherwise: the tidy form, in braces)
+    local tidy = "page: {" .. select(2, markup.attributes(header.page.text, require("neoffice.pages").name_of)) .. "}"
+    if tidy ~= lines[header.page.row] then
+      add(header.page.row, 0, #lines[header.page.row], vim.lsp.protocol.DiagnosticSeverity.Hint, "write it as " .. tidy, tidy)
+    end
   end
   for _, which in ipairs({ "header", "footer" }) do -- (the header's and footer's: a line of text)
     local hf, bad = header and header[which], nil
@@ -218,6 +223,11 @@ local function attribute_diagnostics(buf)
     local sec = line:find("^\\newpage%s*{") and markup.section_line(line)
     if sec and sec.bad then
       add(r, 0, #line, vim.lsp.protocol.DiagnosticSeverity.Error, sec.bad)
+    elseif sec then -- (written otherwise: the tidy form, as a LaTeX command's, its braces right after it)
+      local tidy = "\\newpage{" .. select(2, markup.attributes(sec.text, require("neoffice.pages").name_of)) .. "}"
+      if tidy ~= line then
+        add(r, 0, #line, vim.lsp.protocol.DiagnosticSeverity.Hint, "write it as " .. tidy, tidy)
+      end
     end
   end
   for _, st in ipairs(header and header.styles or {}) do
@@ -261,10 +271,19 @@ local function attribute_diagnostics(buf)
   end
   for r, line in ipairs(lines) do
     if line:find("]{", 1, true) then -- a span of text's attributes ("[words]{font = Arial}")
+      local bad = false
       for _, c in ipairs(select(2, markup.parse(line))) do
         if c.span_bad then
           add(r, 0, #line, vim.lsp.protocol.DiagnosticSeverity.Error, c.span_bad)
+          bad = true
           break
+        end
+      end
+      for s, inside, e in bad and function() end or line:gmatch("%](){([^{}]*)}()") do -- (written otherwise: the tidy form)
+        local attrs = inside ~= ".full" and markup.span_attrs(inside)
+        local tidy = attrs and markup.render_span_attrs(attrs)
+        if tidy and tidy ~= inside then
+          add(r, s - 1, e - 1, vim.lsp.protocol.DiagnosticSeverity.Hint, "write it as {" .. tidy .. "}", "{" .. tidy .. "}")
         end
       end
     end
@@ -337,8 +356,8 @@ M.SNIPPETS = {
     { "figure", "an image, its caption under it", "![${1:what it shows}](${2:figures/file.png}){width = ${3:12cm}}\n\nFigure: ${4:Caption.}\n$0" },
     { "floatfigure", "an image and its caption in a box the text goes around", "::: {width = ${1:6cm}, float = ${2:right}}\n![](${3:figures/file.png})\n\nFigure: ${4:Caption.}\n:::\n\n$0" },
     { "box", "a box (text box) the text goes around", "::: {width = ${1:6cm}, float = ${2:right}}\n${3:Text in the box.}\n:::\n\n$0" },
-    { "landscape", "landscape pages (a section), and portrait again after them", "\\\\newpage {orientation = landscape}\n\n${1:A wide table or figure.}\n\n\\\\newpage {orientation = portrait}\n\n$0" },
-    { "section", "a section: a new page with its own settings", "\\\\newpage {${1:orientation = landscape}}\n\n$0" },
+    { "landscape", "landscape pages (a section), and portrait again after them", "\\\\newpage{orientation = landscape}\n\n${1:A wide table or figure.}\n\n\\\\newpage{orientation = portrait}\n\n$0" },
+    { "section", "a section: a new page with its own settings", "\\\\newpage{${1:orientation = landscape}}\n\n$0" },
     { "newpage", "a page break", "\\\\newpage$0" },
     { "vspace", "vertical space between paragraphs: an empty paragraph of exactly that height", "\\\\vspace{${1:1cm}}$0" },
     { "toc", "a table of contents: its entries the headings", "\\\\tableofcontents\n\n$0" },
@@ -438,7 +457,7 @@ local function completion(buf, pos)
     end
     return items
   end
-  -- the page's settings ("page: {..." at the top) or a section's ("\\newpage {..."): its attributes,
+  -- the page's settings ("page: {..." at the top) or a section's ("\\newpage{..."): its attributes,
   -- those not given yet, or a value
   local page_braces = header and pos.line + 1 < header.last and before:match("^page:%s*{([^}]*)$") or before:match("^\\newpage%s*{([^}]*)$")
   if page_braces then
@@ -621,7 +640,7 @@ local function completion(buf, pos)
       used[a.name or floats.name_of(a.value) or ""] = true
     end
     local item = braces:match("([^,;]*)$")
-    local name, value = item:match("^%s*([%a_]+)%s*=%s*(%S*)$")
+    local name, value = item:match("^%s*([%a_%-]+)%s*=%s*(%S*)$")
     local box = before:match("^:::") ~= nil
     local function values(key)
       return floats.VALUES[key] or key == "width" and { "100%", "50%", "6cm", "8cm", "12cm" }

@@ -127,10 +127,21 @@ end
 local function changes()
   return require("neoffice.changes")
 end
+-- A switch's argument: on, off, or nothing (toggles); anything else is said, and does nothing (not
+-- a toggle by mistake: ":Neoffice track of").
+local function switch(arg, what, run)
+  arg = vim.trim(arg or "")
+  if arg ~= "" and arg ~= "on" and arg ~= "off" then
+    return vim.notify(("neoffice: :Neoffice %s takes on or off (or nothing, to toggle), not %s"):format(what, arg), vim.log.levels.ERROR)
+  end
+  run(arg ~= "" and arg or nil)
+end
 local SUBCOMMANDS = {
   comments = function(arg) -- the comments panel; text [on|off]: their text at the end of the line
     if arg:match("^text") then
-      return comments().text(arg:match("^text%s+(%S+)"))
+      return switch(arg:match("^text%s*(.*)$"), "comments text", comments().text)
+    elseif arg ~= "" then
+      return vim.notify("neoffice: :Neoffice comments [text [on|off]], not " .. arg, vim.log.levels.ERROR)
     end
     comments().toggle_panel()
   end,
@@ -145,8 +156,8 @@ local SUBCOMMANDS = {
   reject = function(arg, o) changes().resolve("reject", arg:match("^all") ~= nil, o.range > 0, arg:match("^all%s+(.+)")) end,
   next = function() changes().jump(1) end,
   prev = function() changes().jump(-1) end,
-  track = function(arg) changes().track(arg ~= "" and arg or nil) end, -- record your edits: on/off
-  numbers = function(arg) require("neoffice").numbers(arg ~= "" and arg or nil) end, -- number headings: on/off
+  track = function(arg) switch(arg, "track", changes().track) end, -- record your edits: on/off
+  numbers = function(arg) switch(arg, "numbers", require("neoffice").numbers) end, -- number headings: on/off
   pdf = function(arg) require("neoffice.pdf").command(arg) end, -- export it as a PDF; auto [on|off]: after each save
   styles = function(arg) -- reset: the styles as a new document's
     if arg ~= "reset" then

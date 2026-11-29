@@ -4,7 +4,7 @@
 " colours, table options and caption numbers are drawn by init.lua: M.decorate.)
 " (The marks are hidden only with 'conceallevel' set, i.e. setup({ conceal = true }).)
 syntax region neofficeUnderline matchgroup=neofficeScriptMark start="\\\@<!++" end="\\\@<!++" concealends keepend oneline
-syntax region neofficeHighlight matchgroup=neofficeScriptMark start="\\\@<!==" end="\\\@<!==\({\s*\(color\s*=\s*\)\?[#[:alnum:]]\+\s*}\)\?" concealends keepend oneline
+syntax region neofficeHighlight matchgroup=neofficeScriptMark start="\\\@<!==" end="\\\@<!==\({\s*\(colou\?r\s*=\s*\)\?[#[:alnum:]]\+\s*}\)\?" concealends keepend oneline
 syntax region neofficeSuperscript matchgroup=neofficeScriptMark start="\\\@<![\^]{" end="\\\@<!}" concealends keepend
 syntax region neofficeSubscript matchgroup=neofficeScriptMark start="\\\@<!_{" end="\\\@<!}" concealends keepend
 syntax region neofficeFootnote matchgroup=neofficeFootnoteMark start="\\\@<![\^]\[" end="\\\@<!]" keepend oneline
@@ -12,7 +12,7 @@ syntax match neofficeField "\\\@<!⟦.\{-}\\\@<!⟧"
 syntax match neofficeBreak "\\\@<!\\newpage"
 syntax match neofficeBreak "\\\@<!\\$"
 syntax match neofficeBreak "^\\vspace\s*\({[^{}]*}\)\?\s*$"
-syntax match neofficeBreak "^\\\(tableofcontents\|listoffigures\|listoftables\)\s*$"
+syntax match neofficeBreak "^\\\(tableofcontents\|listoffigures\|listoftables\|bibliography\)\s*$"
 highlight default link neofficeUnderline Underlined
 highlight default link neofficeHighlight Search
 highlight default link neofficeSuperscript Special

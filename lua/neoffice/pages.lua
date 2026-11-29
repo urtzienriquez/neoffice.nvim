@@ -1,5 +1,5 @@
 -- Page settings: the document's, at its top ("page: {size = A4, margins = 2.5cm}"), and a section's
--- where it starts, saying what changes ("\newpage {orientation = landscape}"), as format lines do.
+-- where it starts, saying what changes ("\newpage{orientation = landscape}"), as format lines do.
 -- A section (Word's and LibreOffice's) starts on a new page with its own size, orientation and
 -- margins; deleting its line joins it to the one before.
 --
@@ -76,17 +76,22 @@ function M.view(props)
   return out
 end
 
+-- The attribute a value alone stands for ("landscape": orientation, "A4": size), or nil (a length
+-- could be a margin's: its name is needed).
+function M.name_of(value)
+  local lower = markup.word(value)
+  return vim.tbl_contains(M.VALUES.orientation, lower) and "orientation" or vim.tbl_contains(M.VALUES.start, lower) and "start"
+    or M.sides(vim.trim(value)) and "size" or nil
+end
+
 -- The attributes in braces ("orientation = landscape, margins = 2cm"): { name = value } as shown
 -- (margins: each side), or nil and why.
 function M.parse(text)
   local out = {}
   for _, a in ipairs((markup.attributes(text))) do
     local name, value = a.name, vim.trim(a.value)
-    local lower = value:lower()
-    if not name then -- (a value alone: whose it is)
-      name = vim.tbl_contains(M.VALUES.orientation, lower) and "orientation" or vim.tbl_contains(M.VALUES.start, lower) and "start"
-        or M.sides(value) and "size" or nil
-    end
+    local lower = markup.word(value)
+    name = name or M.name_of(value) -- (a value alone: whose it is)
     if not name or not vim.tbl_contains(NAMES, name) then
       return nil, ("not a page's attribute: %s (they are %s)"):format(a.name or a.value, table.concat(NAMES, ", "))
     end

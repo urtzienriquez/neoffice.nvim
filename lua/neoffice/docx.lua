@@ -2231,7 +2231,7 @@ function M.set_style(ctx, id, changes)
 end
 
 -- What a style says itself (not what the styles it is based on give, nor the defaults): its own
--- values, as style_view names them; a 0, "bold = no", automatic colour (black) said are its own too.
+-- values, as style_view names them; a 0, "bold = off", automatic colour (black) said are its own too.
 function M.own_view(ctx, id)
   local style = has(styles_el(ctx), "w:style", "w:styleId", id)
   if not style then

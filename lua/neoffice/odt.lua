@@ -1835,7 +1835,7 @@ function M.set_style(ctx, name, changes)
 end
 
 -- What a style says itself (not what the styles it is based on give, nor the default style): its
--- own values, as style_view names them; a 0, "bold = no", automatic colour (black) said are its own.
+-- own values, as style_view names them; a 0, "bold = off", automatic colour (black) said are its own.
 function M.own_view(ctx, name)
   style_attrs(ctx, nil)
   local style = name and ctx.para_style_el[name]

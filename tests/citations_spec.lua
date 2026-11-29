@@ -690,3 +690,143 @@ describe("a citation moved with its paragraph (dd, p)", function()
     end)
   end
 end)
+
+-- Without waiting: pandoc takes a second or two to read a library of thousands of entries, and as
+-- long to read some styles (Chicago's): neither is waited for again when it needn't be.
+describe("citations without waiting", function()
+  if not H.has_pandoc then
+    return
+  end
+  local function pandoc_runs(fn) -- (the pandoc commands fn runs: { args, stdin })
+    local runs, system = {}, vim.system
+    vim.system = function(cmd, opts, ...)
+      if cmd[1] == "pandoc" then
+        runs[#runs + 1] = { args = table.concat(cmd, " "), stdin = opts and opts.stdin }
+      end
+      return system(cmd, opts, ...)
+    end
+    local ok, err = pcall(fn)
+    vim.system = system
+    assert(ok, err)
+    return runs
+  end
+  local function whole(file) -- (as pandoc reads the whole file)
+    return vim.json.decode(vim.system({ "pandoc", "--sandbox", "-f", "bibtex", "-t", "csljson", file }):wait().stdout)
+  end
+  local function same(a, b)
+    return vim.deep_equal(vim.json.decode(vim.json.encode(a)), vim.json.decode(vim.json.encode(b)))
+  end
+
+  it("the .bib files: read once, kept on disk; read again where they changed only, as pandoc reads the whole file", function()
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    local file = dir .. "/lib.bib"
+    local lines = vim.fn.readfile(H.FIXTURES .. "refs.bib")
+    table.insert(lines, 1, "% exported by Zotero")
+    vim.list_extend(lines, { "@comment{jabref-meta: x}", "@article{smith2020a, author={Smith, Other}, title={Twice}, year={2001}}" }) -- (a key twice: pandoc's first)
+    vim.fn.writefile(lines, file)
+    local items
+    assert.equals(1, #pandoc_runs(function() items = cite._read_bib(file) end))
+    assert.truthy(same(whole(file), items))
+    cite._bib_cache[file] = nil -- (another session: from the disk, the file not even read)
+    local again
+    vim.uv.fs_chmod(file, tonumber("000", 8))
+    local ok, runs0 = pcall(pandoc_runs, function() again = cite._read_bib(file) end)
+    vim.uv.fs_chmod(file, tonumber("644", 8))
+    assert(ok, runs0)
+    assert.equals(0, #runs0)
+    assert.truthy(same(items, again))
+    -- an entry added (Zotero's Better BibTeX writes the file again), another edited
+    lines[#lines + 1] = "@book{new2024, author={New, Ann}, title={Fresh}, publisher={P}, year={2024}}"
+    lines[3] = lines[3]:gsub("Lizards in the shade", "Lizards in the dark")
+    vim.fn.writefile(lines, file)
+    local runs = pandoc_runs(function() items = cite._read_bib(file) end)
+    assert.equals(1, #runs)
+    assert.truthy(runs[1].stdin:find("new2024", 1, true) and runs[1].stdin:find("in the dark", 1, true), runs[1].stdin)
+    assert.is_nil(runs[1].stdin:find("doe2019", 1, true)) -- (the rest: as before)
+    assert.truthy(same(whole(file), items))
+    -- one depending on another (@string): the whole file
+    table.insert(lines, 2, '@string{eco = "Ecology"}')
+    lines[#lines + 1] = "@article{str2020, author={Str, A}, title={S}, journal=eco, year={2020}}"
+    vim.fn.writefile(lines, file)
+    runs = pandoc_runs(function() items = cite._read_bib(file) end)
+    assert.truthy(runs[1].args:find(file, 1, true), runs[1].args)
+    assert.truthy(same(whole(file), items))
+    assert.equals("Ecology", vim.iter(items):find(function(it) return it.id == "str2020" end)["container-title"])
+  end)
+
+  for _, ext in ipairs({ "docx", "odt" }) do
+    it(ext .. ": formatted in the background as they are typed; the save takes what pandoc made, as it would have made it", function()
+      neo.config.citations = { style = "neoffice-test-author-date", styles = H.FIXTURES }
+      local function typed(pause) -- (the document's text and citations, typed and saved)
+        local path = H.copy("rich." .. ext)
+        vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", vim.fs.dirname(path) .. "/refs.bib")
+        H.open(path)
+        H.set(12, "Last [@smith2020a] and [see @doe2019, p. 3; @smith2020b], mine [@roe2018]{.full}.")
+        local n = api.nvim_buf_line_count(0)
+        api.nvim_buf_set_lines(0, n, n, false, { "", "\\bibliography" })
+        if pause then
+          api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+          vim.wait(5000, function() return #cite._made.list > 0 end, 10) -- (typing pauses...)
+        end
+        local runs = pandoc_runs(H.save)
+        local text = zip.read(path, H.MAIN[ext]):gsub('citationID[^,]*', ""):gsub('RND%w+', ""):gsub('w:id="%d+"', "")
+        return runs, text
+      end
+      local function forget() -- (nothing made before)
+        for k in pairs(cite._made) do
+          cite._made[k] = k == "list" and {} or nil
+        end
+      end
+      forget()
+      local runs_now, now = typed(false)
+      assert.truthy(vim.iter(runs_now):any(function(r) return r.args:find("--citeproc", 1, true) end))
+      forget()
+      local runs, later = typed(true)
+      assert.same({}, vim.tbl_filter(function(r) return r.args:find("--citeproc", 1, true) end, runs))
+      neo.config.citations = nil
+      assert.truthy(later:find("Smith, 2020a", 1, true), "formatted")
+      assert.equals(now, later)
+    end)
+
+    it(ext .. ": not formatted in the background when they haven't changed since it was opened", function()
+      neo.config.citations = { style = "neoffice-test-author-date", styles = H.FIXTURES }
+      local path = H.copy("rich." .. ext)
+      vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", vim.fs.dirname(path) .. "/refs.bib")
+      H.open(path)
+      H.set(12, "Last [@smith2020a] and [@doe2019].")
+      H.save()
+      for k in pairs(cite._made) do -- (as in another session)
+        cite._made[k] = k == "list" and {} or nil
+      end
+      H.open(path)
+      vim.wait(100, function() return false end) -- (as opened: noted)
+      H.set(1, "Other words.")
+      api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+      vim.wait(800, function() return false end)
+      neo.config.citations = nil
+      assert.same({}, cite._made.list)
+    end)
+
+    it(ext .. ": in no style named, chicago-author-date's (what Zotero's preferences then say), at the first save as at the next", function()
+      local path = H.copy("rich." .. ext)
+      vim.uv.fs_copyfile(H.FIXTURES .. "refs.bib", vim.fs.dirname(path) .. "/refs.bib")
+      local style_dirs = cite.style_dirs
+      cite.style_dirs = function() return { cite.BUNDLED } end
+      local ok, err = pcall(function()
+        H.open(path)
+        H.set(12, "Last [@roe2018].")
+        local n = api.nvim_buf_line_count(0)
+        api.nvim_buf_set_lines(0, n, n, false, { "", "\\bibliography" })
+        H.reopen()
+        local function text() return (zip.read(path, H.MAIN[ext]):gsub("<[^>]*>", "")) end
+        assert.truthy(text():find("Copeia, ahead of print", 1, true), "its Chicago (pandoc's own says Copeia.)")
+        H.set(12, "Last [@roe2018] and [@doe2019].")
+        H.reopen()
+        assert.truthy(text():find("Copeia, ahead of print", 1, true))
+      end)
+      cite.style_dirs = style_dirs
+      assert(ok, err)
+    end)
+  end
+end)

@@ -1,5 +1,5 @@
 -- Page settings: the document's at its top ("page: {size = A4, margins = 2.5cm}"), and a section's
--- where it starts ("\newpage {orientation = landscape}"), saying what changes.
+-- where it starts ("\newpage{orientation = landscape}"), saying what changes.
 local H = dofile("tests/helpers.lua")
 local zip = require("neoffice.zip")
 local neo = require("neoffice")
@@ -47,7 +47,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
       neo.config.page = false
     end)
     local function section_lines()
-      return vim.tbl_filter(function(l) return l:find("^\\newpage {") ~= nil end, H.lines())
+      return vim.tbl_filter(function(l) return l:find("^\\newpage{") ~= nil end, H.lines())
     end
     -- the pages LibreOffice makes of it: { "portrait" | "landscape" } (consecutive ones once)
     local function rendered()
@@ -80,7 +80,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
       local r = H.row(3)
       api.nvim_buf_set_lines(0, r - 1, r - 1, false, { "\\newpage {orientation = landscape}", "" })
       H.reopen()
-      assert.same({ "\\newpage {orientation = landscape}" }, section_lines())
+      assert.same({ "\\newpage{orientation = landscape}" }, section_lines())
       assert.is_true(require("neoffice.xml").check(zip.read(path, H.MAIN[ext])))
       if H.has_libreoffice and vim.fn.executable("pdfinfo") == 1 then
         assert.same({ "portrait", "landscape" }, rendered())
@@ -88,13 +88,13 @@ for _, ext in ipairs({ "docx", "odt" }) do
       -- (text edited: the sections as they were)
       H.replace(1, "Introduction", "Intro")
       H.reopen()
-      assert.same({ "\\newpage {orientation = landscape}" }, section_lines())
+      assert.same({ "\\newpage{orientation = landscape}" }, section_lines())
       local before = H.bytes(path)
       vim.bo.modified = true
       H.save()
       assert.equals(before, H.bytes(path))
       -- (its line deleted: one section)
-      local at = vim.fn.index(H.lines(), "\\newpage {orientation = landscape}")
+      local at = vim.fn.index(H.lines(), "\\newpage{orientation = landscape}")
       api.nvim_buf_set_lines(0, at, at + 2, false, {})
       H.reopen()
       assert.same({}, section_lines())
@@ -110,7 +110,7 @@ for _, ext in ipairs({ "docx", "odt" }) do
       api.nvim_buf_set_lines(0, 1, 2, false, { "page: {size = A4, margins = 2cm}" })
       H.reopen()
       assert.equals("page: {size = A4, margins = 2cm}", H.lines()[2])
-      assert.same({ "\\newpage {orientation = landscape, margins = 1cm}" }, section_lines())
+      assert.same({ "\\newpage{orientation = landscape, margins = 1cm}" }, section_lines())
       local main = zip.read(path, ext == "docx" and H.MAIN.docx or "styles.xml")
       if ext == "docx" then
         assert.truthy(main:find('<w:pgSz w:w="11906" w:h="16838"/>', 1, true), main:sub(-600))
@@ -167,7 +167,7 @@ describe("odt a first paragraph naming its page style, with a shape holding an e
     H.open(path)
     neo.config.page = false
     assert.truthy(vim.tbl_contains(H.paras(), "A form"), table.concat(H.lines(), "\n"))
-    assert.same({}, vim.tbl_filter(function(l) return l:find("^\\newpage {") ~= nil end, H.lines()))
+    assert.same({}, vim.tbl_filter(function(l) return l:find("^\\newpage{") ~= nil end, H.lines()))
     local before = H.bytes(path)
     vim.bo.modified = true
     H.save()
