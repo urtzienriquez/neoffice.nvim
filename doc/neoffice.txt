@@ -594,6 +594,15 @@ Zotero itself isn't needed: it keeps your library, Better BibTeX the .bib.
   entries are in your .bib (by citation key, DOI, or title and year); others
   stay as they are, `⟦(Smith, 2020)⟧`, formatted with the rest from the data
   they carry.
+- A collaborator's document whose Zotero style neoffice can't find (not in
+  `citations.styles`, Zotero's styles folder or its own): its citations and
+  bibliography are never formatted again, left as Zotero wrote them. Text
+  around them is edited as usual; a citation or the bibliography deleted or
+  moved: the others as they were, and the save says their numbers and the
+  bibliography follow with Zotero's Refresh (in Word or LibreOffice). A
+  citation or a bibliography added stops the save (it would be in another
+  style). No `citations:` line shows; write one (`citations: apa`) to have
+  neoffice format them all in that style.
 - `[x@y.org]`, a link `[@me](...)` and `\[@x]` are text, not citations. A
   citation in a footnote or in a box isn't supported yet.
 

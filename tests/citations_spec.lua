@@ -551,6 +551,55 @@ describe("the citations' styles", function()
         assert.equals(before, H.bytes(path))
       end)
 
+      it("a colleague's, in a style neoffice hasn't (Zotero's settings name one it can't find): left as Zotero wrote them", function()
+        local r = vim.fn.index(H.lines(), "Last paragraph.") + 1
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "Last paragraph [@doe2019].", "", "Others [@smith2020a].", "", "\\bibliography" })
+        local p = vim.iter(ipairs(H.lines())):find(function(_, l) return l:match("^page:") end)
+        api.nvim_buf_set_lines(0, p, p, false, { "citations: nature" }) -- (numbered: 1, 2)
+        H.save()
+        local part = ext == "docx" and "docProps/custom.xml" or "meta.xml"
+        local text = zip.read(path, part):gsub("zotero%.org/styles/nature", "zotero.org") -- (as some documents have it)
+        assert.truthy(text:gsub("&quot;", '"'):find('style id="http://www.zotero.org"', 1, true), text)
+        zip.write(path, { [part] = text })
+        H.reopen()
+        assert.equals(0, #vim.tbl_filter(function(l) return l:match("^citations:") ~= nil end, H.lines()), table.concat(H.lines(), "\n")) -- (no style claimed)
+        local before = H.bytes(path)
+        H.save()
+        assert.equals(before, H.bytes(path))
+        -- one deleted: the other as it was ("2", not renumbered, nor in another style), the bibliography too
+        r = vim.fn.index(H.lines(), "Last paragraph [@doe2019].") + 1
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "Last paragraph." })
+        neo.config.citations = { style = "apa" } -- (yours, in setup(): not for a colleague's document)
+        local said = said_by(H.save)
+        assert.truthy(said:find("left as Zotero wrote them", 1, true), said)
+        assert.equals("2", plain())
+        assert.truthy(zip.read(path, H.MAIN[ext]):find("Vipera", 1, true)) -- (the deleted one's entry: Zotero's Refresh takes it out)
+        assert.truthy((ext == "docx" and zip.read(path, "docProps/custom.xml") or zip.read(path, "meta.xml")):gsub("&quot;", '"'):find('style id="http://www.zotero.org"', 1, true))
+        -- one added: refused, nothing written
+        before = H.bytes(path)
+        r = vim.fn.index(H.lines(), "Last paragraph.") + 1
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "Last paragraph [@roe2018]." }) -- (a new one)
+        said = said_by(H.save)
+        assert.truthy(said:find(("line %d: a citation can't be added"):format(r), 1, true), said)
+        assert.equals(before, H.bytes(path))
+        api.nvim_buf_set_lines(0, r - 1, r, false, { "Last paragraph." })
+        -- the bibliography deleted: so; one added, refused
+        local b = vim.fn.index(H.lines(), "\\bibliography") + 1
+        api.nvim_buf_set_lines(0, b - 1, b, false, { "Bye." })
+        H.save()
+        before = H.bytes(path)
+        api.nvim_buf_set_lines(0, b - 1, b, false, { "\\bibliography" })
+        said = said_by(H.save)
+        assert.truthy(said:find("a bibliography can't be added", 1, true), said)
+        assert.equals(before, H.bytes(path))
+        api.nvim_buf_set_lines(0, b - 1, b, false, { "Bye." })
+        -- a style chosen at the top: all formatted in it
+        p = vim.iter(ipairs(H.lines())):find(function(_, l) return l:match("^page:") end)
+        api.nvim_buf_set_lines(0, p, p, false, { "citations: nature" })
+        H.save()
+        assert.equals("1", plain())
+      end)
+
       it("one there isn't, or that puts citations in footnotes: the save says so and changes nothing", function()
         local notes = vim.fn.tempname()
         vim.fn.mkdir(notes, "p")

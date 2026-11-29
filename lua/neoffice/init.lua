@@ -1805,6 +1805,16 @@ local function cite_style(fmt, ctx, path)
   return nil, named[1], own > 0
 end
 
+-- A colleague's citations: Zotero's preferences name a style neoffice can't find (not yours, nor
+-- Zotero's styles folder's, nor its own), nor any other the document names (a .csl beside it). Its
+-- id, or nil. (Those citations are never formatted again: left as Zotero wrote them, see M.save.)
+local function foreign_style(fmt, ctx, path)
+  local cite = require("neoffice.cite")
+  local named = cite.style_of_prefs(fmt.zotero_prefs and fmt.zotero_prefs(ctx))
+  local file, _, own = cite_style(fmt, ctx, path)
+  return not (file and own) and named or nil
+end
+
 local function find_captions(paras)
   -- (an insertion's or a comment's start or end among them: stepped over, and kept where it is, as
   -- when the caption was typed with changes tracked)
@@ -2081,7 +2091,8 @@ local function open(buf, path)
     local csl, style, own = cite_style(fmt, ctx, path)
     ctx.cite_sig = require("neoffice.cite").signature(fields, csl)
     -- (the style they are in, at the top: "citations: apa", when the document names one or has any)
-    ctx.cite_style_shown = (own or #fields > 0) and (require("neoffice.cite").style_name(style) or "chicago-author-date") or nil
+    -- (none for a colleague's, in a style neoffice can't find: no line saying one they aren't in)
+    ctx.cite_style_shown = not foreign_style(fmt, ctx, path) and (own or #fields > 0) and (require("neoffice.cite").style_name(style) or "chicago-author-date") or nil
   end
   doc.protection = protection
   if protection == "tracked" then -- (whatever setup() says)
@@ -4186,7 +4197,7 @@ function M.save(buf, target)
 
     local plans, equations = {}, {}
     local cite_entries -- (the .bib files' entries, read when a citation needs them)
-    local cites_written = false -- (a citation written new in this save: its text to be formatted, whatever else)
+    local cites_written = false -- (a citation written new in this save, the line of the first: its text to be formatted, whatever else)
     local reusable = not doc.all_dirty and not doc.untracked and not doc.tracking and next(restyle) == nil
     local first_block = M.first_paragraphs(#blocks, function(k) -- (first paragraphs: see M.first_paragraphs)
       local b = blocks[k]
@@ -4257,7 +4268,7 @@ function M.save(buf, target)
           end
           local json = cite.code(piece.cite.items, cite_entries.by_key, "[…]", piece.cite.original)
           piece.object, piece.cite_new, piece.cite = doc.fmt.new_citation(doc.ctx, json, piece.cite.full), vim.tbl_extend("force", piece.cite, { json = json }), nil
-          cites_written = true
+          cites_written = cites_written or block.first
         end
       end
       assert(not kind.vspace_bad, kind.vspace_bad and ("line %d: %s"):format(block.first, kind.vspace_bad))
@@ -4714,7 +4725,16 @@ function M.save(buf, target)
       local fields = doc.fmt.citations(ctx)
       local csl, style = cite_style(doc.fmt, ctx, doc.path)
       cite_sig = cite.signature(fields, csl)
-      if (cite_sig ~= ctx.cite_sig or cites_written) and #fields > 0 then
+      local foreign = (cite_sig ~= ctx.cite_sig or cites_written) and #fields > 0 and foreign_style(doc.fmt, ctx, doc.path)
+      if foreign then -- (a colleague's: left as Zotero wrote them; one added, refused, as it would be in another style)
+        local how = ("the document's citations are in a style neoffice doesn't have (Zotero's %s) and are left as Zotero wrote them;"
+          .. " to have neoffice format them all in one it has, write it at the top (citations: apa)"):format(foreign)
+        assert(not cites_written, ("line %d: a citation can't be added: %s"):format(cites_written or 0, how))
+        local function bibls(sig) return select(2, (sig or ""):gsub("\nBIBL", "")) end
+        assert(bibls(cite_sig) <= bibls(ctx.cite_sig), "a bibliography can't be added: " .. how)
+        vim.notify("neoffice: the citations are left as Zotero wrote them (in its style, " .. foreign .. ", which neoffice doesn't have):"
+          .. " their numbers and the bibliography are brought up to date by Zotero's Refresh, in Word or LibreOffice", vim.log.levels.WARN)
+      elseif (cite_sig ~= ctx.cite_sig or cites_written) and #fields > 0 then
         if style and not csl then -- (a style named, not found: said, not changed silently)
           vim.notify(("neoffice: the citation style %s isn't in Zotero's styles folder or citations.styles: the citations are formatted in pandoc's (Chicago author-date)")
             :format(style), vim.log.levels.WARN)
