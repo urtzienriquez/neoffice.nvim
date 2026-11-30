@@ -1151,7 +1151,9 @@ For example, all under <leader>w: >lua
         vim.keymap.set(mode or "n", "<leader>w" .. lhs,
           "<Cmd>Neoffice " .. cmd .. "<CR>", { buffer = ev.buf, desc = desc })
       end
-      map("w", "", "Pick an action")
+      map(":", "", "Pick an action")
+      map("b", "pdf", "PDF now")
+      map("w", "pdf auto", "PDF on every save (on/off)")
       map("c", "comments", "Comments panel")
       map("a", "comment", "Add comment", { "n", "x" })
       map("r", "reply", "Reply to comment")
