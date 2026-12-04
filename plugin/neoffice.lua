@@ -116,6 +116,11 @@ local function highlights()
     api.nvim_set_hl(0, "NeofficeInsert" .. n, { underline = true, fg = color, default = true })
     api.nvim_set_hl(0, "NeofficeDelete" .. n, { strikethrough = true, fg = color, default = true })
   end
+  -- highlighted text's colours (==text==): made as documents show them, so made again here (a
+  -- colour scheme's `hi clear` empties them); none yet if no document was opened
+  if package.loaded["neoffice"] then
+    require("neoffice").highlights()
+  end
 end
 highlights()
 api.nvim_create_autocmd("ColorScheme", { group = group, callback = highlights })

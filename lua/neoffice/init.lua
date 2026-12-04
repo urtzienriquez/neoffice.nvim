@@ -3382,16 +3382,27 @@ function M.decorate_changed(buf)
   end
 end
 
--- Highlighted text shown in its colour.
+-- Highlighted text shown in its colour: a group for each colour, made the first time it is shown, and
+-- made again by M.highlights() when a colour scheme clears them (see plugin/neoffice.lua).
+local highlight_colors = {} -- (hex -> true: the colours shown so far)
+local function define_highlight(hex)
+  local r, g, b = tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16)
+  local light = 0.299 * r + 0.587 * g + 0.114 * b > 140
+  api.nvim_set_hl(0, "NeofficeHighlight_" .. hex, { bg = "#" .. hex, fg = light and "#000000" or "#ffffff", default = true })
+end
 local function highlight_group(color)
   local hex = markup.COLORS[color] or color:gsub("^#", "")
   local name = "NeofficeHighlight_" .. hex
+  highlight_colors[hex] = true
   if vim.tbl_isempty(api.nvim_get_hl(0, { name = name })) then
-    local r, g, b = tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16)
-    local light = 0.299 * r + 0.587 * g + 0.114 * b > 140
-    api.nvim_set_hl(0, name, { bg = "#" .. hex, fg = light and "#000000" or "#ffffff", default = true })
+    define_highlight(hex)
   end
   return name
+end
+function M.highlights()
+  for hex in pairs(highlight_colors) do
+    define_highlight(hex)
+  end
 end
 local function chars_of(buf, text) -- (see `parsed`)
   parsed[buf] = parsed[buf] or { last = {}, now = {} }

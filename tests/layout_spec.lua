@@ -141,6 +141,12 @@ for _, name in ipairs({ "layout.docx", "layout.odt" }) do
       end
       table.sort(shown)
       assert.same({ "NeofficeHighlight_000080:dark", "NeofficeHighlight_00ff00:green", "NeofficeHighlight_00ff00:hex" }, shown)
+      -- a colour scheme loaded (as switching to light or dark does: hi clear, then ColorScheme):
+      -- their colours made again, for the text already shown
+      vim.cmd("colorscheme default")
+      assert.equals(0x00ff00, vim.api.nvim_get_hl(0, { name = "NeofficeHighlight_00ff00" }).bg)
+      assert.equals(0x000080, vim.api.nvim_get_hl(0, { name = "NeofficeHighlight_000080" }).bg)
+      assert.equals(0xffffff, vim.api.nvim_get_hl(0, { name = "NeofficeHighlight_000080" }).fg) -- (white on dark)
       H.set(8, "Some ==green== words.") -- (back to yellow)
       H.reopen()
       assert.equals("Some ==green== words.", H.paras()[8])
