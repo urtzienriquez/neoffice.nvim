@@ -3386,9 +3386,20 @@ end
 -- made again by M.highlights() when a colour scheme clears them (see plugin/neoffice.lua).
 local highlight_colors = {} -- (hex -> true: the colours shown so far)
 local function define_highlight(hex)
-  local r, g, b = tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16)
+  -- shown softened: 55% of the way to the background (Word's yellow is a blinding #ffff00), so pale
+  -- on a light background and muted on a dark one; towards gray when the terminal's isn't known.
+  -- The document keeps its colour
+  local normal = api.nvim_get_hl(0, { name = "Normal", link = false })
+  local to, t = normal.bg or 0x808080, normal.bg and 0.55 or 0.4
+  local color = tonumber(hex, 16)
+  local shown = 0
+  for shift = 16, 0, -8 do
+    local x, y = bit.band(bit.rshift(color, shift), 255), bit.band(bit.rshift(to, shift), 255)
+    shown = shown + bit.lshift(math.floor(x + (y - x) * t + 0.5), shift)
+  end
+  local r, g, b = bit.rshift(shown, 16), bit.band(bit.rshift(shown, 8), 255), bit.band(shown, 255)
   local light = 0.299 * r + 0.587 * g + 0.114 * b > 140
-  api.nvim_set_hl(0, "NeofficeHighlight_" .. hex, { bg = "#" .. hex, fg = light and "#000000" or "#ffffff", default = true })
+  api.nvim_set_hl(0, "NeofficeHighlight_" .. hex, { bg = shown, fg = light and "#000000" or "#ffffff" })
 end
 local function highlight_group(color)
   local hex = markup.COLORS[color] or color:gsub("^#", "")

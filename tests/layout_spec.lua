@@ -142,11 +142,23 @@ for _, name in ipairs({ "layout.docx", "layout.odt" }) do
       table.sort(shown)
       assert.same({ "NeofficeHighlight_000080:dark", "NeofficeHighlight_00ff00:green", "NeofficeHighlight_00ff00:hex" }, shown)
       -- a colour scheme loaded (as switching to light or dark does: hi clear, then ColorScheme):
-      -- their colours made again, for the text already shown
+      -- their colours made again, for the text already shown; softened towards the background
+      -- (pale on a light one, muted on a dark one), the text black or white to be read on them
+      local function lightness(c)
+        return 0.299 * bit.rshift(c, 16) + 0.587 * bit.band(bit.rshift(c, 8), 255) + 0.114 * bit.band(c, 255)
+      end
+      local function shown(name) return vim.api.nvim_get_hl(0, { name = name }) end
+      vim.o.background = "dark"
       vim.cmd("colorscheme default")
-      assert.equals(0x00ff00, vim.api.nvim_get_hl(0, { name = "NeofficeHighlight_00ff00" }).bg)
-      assert.equals(0x000080, vim.api.nvim_get_hl(0, { name = "NeofficeHighlight_000080" }).bg)
-      assert.equals(0xffffff, vim.api.nvim_get_hl(0, { name = "NeofficeHighlight_000080" }).fg) -- (white on dark)
+      local dark = shown("NeofficeHighlight_00ff00")
+      assert.truthy(dark.bg and lightness(dark.bg) < lightness(0x00ff00) - 40, vim.inspect(dark)) -- (muted)
+      assert.truthy(shown("NeofficeHighlight_000080").bg)
+      vim.o.background = "light" -- (the colour scheme loaded again, for a light background)
+      local light = shown("NeofficeHighlight_00ff00")
+      assert.truthy(light.bg and lightness(light.bg) > lightness(dark.bg) + 40, vim.inspect(light)) -- (pale)
+      assert.equals(0x000000, light.fg) -- (black on a pale colour)
+      vim.o.background = "dark"
+      assert.equals(0xffffff, shown("NeofficeHighlight_00ff00").fg) -- (white on a muted one)
       H.set(8, "Some ==green== words.") -- (back to yellow)
       H.reopen()
       assert.equals("Some ==green== words.", H.paras()[8])
